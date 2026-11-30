@@ -1,0 +1,19 @@
+#TPC-DI
+Tools/
+data/
+
+# Virtual environment
+venv/
+.venv/
+
+
+# caches
+.DS_Store
+.ipynb_checkpoints/
+__pycache__/
+*.pyc
+
+#Others
+oracle-docker/
+Images/
+
