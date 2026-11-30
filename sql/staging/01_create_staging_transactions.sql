@@ -1,0 +1,69 @@
+-- Staging tables for the trading and transaction data
+-- One table per source file, same column names as in Clause 2.2
+-- All columns are VARCHAR2: no transformation at this stage
+-- CDC_FLAG and CDC_DSN only exist in Batch2 and Batch3 files
+-- They stay NULL when Batch1 (historical load) is loaded
+
+CREATE TABLE STG_TRADE (
+    CDC_FLAG VARCHAR2(1),
+    CDC_DSN VARCHAR2(12),
+    T_ID VARCHAR2(15),
+    T_DTS VARCHAR2(19),
+    T_ST_ID VARCHAR2(4),
+    T_TT_ID VARCHAR2(3),
+    T_IS_CASH VARCHAR2(1),
+    T_S_SYMB VARCHAR2(15),
+    T_QTY VARCHAR2(6),
+    T_BID_PRICE VARCHAR2(10),
+    T_CA_ID VARCHAR2(11),
+    T_EXEC_NAME VARCHAR2(49),
+    T_TRADE_PRICE VARCHAR2(10),
+    T_CHRG VARCHAR2(12),
+    T_COMM VARCHAR2(12),
+    T_TAX VARCHAR2(12)
+);
+
+-- TradeHistory.txt only exists in Batch1, so it has no CDC columns.
+CREATE TABLE STG_TRADE_HISTORY (
+    TH_T_ID VARCHAR2(15),
+    TH_DTS VARCHAR2(19),
+    TH_ST_ID VARCHAR2(4)
+);
+
+CREATE TABLE STG_CASH_TRANSACTION (
+    CDC_FLAG VARCHAR2(1),
+    CDC_DSN VARCHAR2(12),
+    CT_CA_ID VARCHAR2(11),
+    CT_DTS VARCHAR2(19),
+    CT_AMT VARCHAR2(12),
+    CT_NAME VARCHAR2(100)
+);
+
+CREATE TABLE STG_HOLDING_HISTORY (
+    CDC_FLAG VARCHAR2(1),
+    CDC_DSN VARCHAR2(12),
+    HH_H_T_ID VARCHAR2(15),
+    HH_T_ID VARCHAR2(15),
+    HH_BEFORE_QTY VARCHAR2(6),
+    HH_AFTER_QTY VARCHAR2(6)
+);
+
+CREATE TABLE STG_WATCH_HISTORY (
+    CDC_FLAG VARCHAR2(1),
+    CDC_DSN VARCHAR2(12),
+    W_C_ID VARCHAR2(11),
+    W_S_SYMB VARCHAR2(15),
+    W_DTS VARCHAR2(19),
+    W_ACTION VARCHAR2(4)
+);
+
+CREATE TABLE STG_DAILY_MARKET (
+    CDC_FLAG VARCHAR2(1),
+    CDC_DSN VARCHAR2(12),
+    DM_DATE VARCHAR2(10),
+    DM_S_SYMB VARCHAR2(15),
+    DM_CLOSE VARCHAR2(10),
+    DM_HIGH VARCHAR2(10),
+    DM_LOW VARCHAR2(10),
+    DM_VOL VARCHAR2(12)
+);
