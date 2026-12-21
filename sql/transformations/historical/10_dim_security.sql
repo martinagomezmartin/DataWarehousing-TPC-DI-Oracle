@@ -5,6 +5,11 @@
 -- CoNameOrCIK points to the issuing company: a 10-character value is a CIK,
 -- a 60-character value is a company name. The company record used is the one
 -- valid on the PTS date, so DimCompany must be loaded first.
+-- Clause 4.4.1.6.1: when the company gets a new DimCompany record, the
+-- security must get a new record too, with the same values and the new
+-- SK_CompanyID, effective on the company record's EffectiveDate. Otherwise
+-- the security (and the trades and market history that copy its
+-- SK_CompanyID) would point to a company record that is no longer valid.
 
 INSERT INTO DimSecurity (
     SK_SecurityID, Symbol, Issue, Status, Name, ExchangeID, SK_CompanyID,
@@ -48,13 +53,38 @@ FROM (
     with_company AS (
         SELECT
             d.*,
-            co.SK_CompanyID
+            co.CompanyID,
+            co.SK_CompanyID,
+            -- End of this security record, before the company changes are added.
+            LEAD(d.EffectiveDate, 1, DATE '9999-12-31') OVER (
+                PARTITION BY d.Symbol ORDER BY d.EffectiveDate
+            ) AS SecurityEndDate
         FROM last_of_day d
         JOIN DimCompany co
           ON (co.CompanyID = d.CompanyCIK OR co.Name = d.CompanyName)
          AND co.EffectiveDate <= d.EffectiveDate
          AND d.EffectiveDate < co.EndDate
         WHERE d.rank_in_day = 1
+    ),
+    all_records AS (
+        SELECT
+            Symbol, Issue, Status, Name, ExchangeID, SK_CompanyID,
+            SharesOutstanding, FirstTrade, FirstTradeOnExchange, Dividend,
+            EffectiveDate
+        FROM with_company
+        UNION ALL
+        -- A company record starting after the security record began and
+        -- before it ends (DimCompany has at most one record per company and
+        -- day, so these never fall on the day of another security record).
+        SELECT
+            w.Symbol, w.Issue, w.Status, w.Name, w.ExchangeID, co.SK_CompanyID,
+            w.SharesOutstanding, w.FirstTrade, w.FirstTradeOnExchange, w.Dividend,
+            co.EffectiveDate
+        FROM with_company w
+        JOIN DimCompany co
+          ON co.CompanyID = w.CompanyID
+         AND co.EffectiveDate > w.EffectiveDate
+         AND co.EffectiveDate < w.SecurityEndDate
     )
     SELECT
         Symbol,
@@ -75,5 +105,5 @@ FROM (
         LEAD(EffectiveDate, 1, DATE '9999-12-31') OVER (
             PARTITION BY Symbol ORDER BY EffectiveDate
         ) AS EndDate
-    FROM with_company
+    FROM all_records
 ) s;

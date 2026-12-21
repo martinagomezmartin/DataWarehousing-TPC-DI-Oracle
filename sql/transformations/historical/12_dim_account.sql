@@ -1,13 +1,14 @@
 -- DimAccount (Clause 4.5.1): the accounts of CustomerMgmt.xml.
 -- CA_ID is the natural key. Two kinds of events change an account:
 --   * account actions, with an <Account> element:
---       NEW / ADDACCT  open the account (Status 'ACTIVE'),
+--       NEW / ADDACCT  open the account (Status 'Active'),
 --       UPDACCT        changes the fields present in the XML,
---       CLOSEACCT      closes the account (Status 'INACTIVE');
+--       CLOSEACCT      closes the account (Status 'Inactive');
+--                  (the StatusType names, as in DimCustomer and the audit)
 --   * customer actions, without an <Account> element (Clause 4.4.1.6.1):
 --       UPDCUST  gives every account of the customer a new record, linked
 --                to the new customer record,
---       INACT    does the same and makes the accounts 'INACTIVE'.
+--       INACT    does the same and makes the accounts 'Inactive'.
 -- The history is then rebuilt like DimCustomer: values carried forward,
 -- one record per account and day, EndDate = next EffectiveDate.
 -- SK_CustomerID is the DimCustomer record valid on the EffectiveDate, so
@@ -66,12 +67,12 @@ FROM (
             CASE WHEN INSTR(aa.present, ',CA_B_ID,') > 0 THEN 1 ELSE 0 END AS has_broker,
             aa.BrokerID,
             CASE WHEN aa.ACTIONTYPE IN ('NEW', 'ADDACCT', 'CLOSEACCT') THEN 1 ELSE 0 END AS has_status,
-            CASE WHEN aa.ACTIONTYPE = 'CLOSEACCT' THEN 'INACTIVE' ELSE 'ACTIVE' END AS Status
+            CASE WHEN aa.ACTIONTYPE = 'CLOSEACCT' THEN 'Inactive' ELSE 'Active' END AS Status
         FROM account_actions aa
         UNION ALL
         -- Customer actions: one event for each account the customer already has
         -- (closed accounts too: they also point to the customer record).
-        -- UPDCUST changes no account field, INACT sets the status to INACTIVE.
+        -- UPDCUST changes no account field, INACT sets the status to Inactive.
         SELECT
             al.AccountID,
             al.CustomerID,
@@ -83,7 +84,7 @@ FROM (
             0 AS has_broker,
             CAST(NULL AS NUMBER(11)) AS BrokerID,
             CASE WHEN ca.ACTIONTYPE = 'INACT' THEN 1 ELSE 0 END AS has_status,
-            'INACTIVE' AS Status
+            'Inactive' AS Status
         FROM customer_actions ca
         JOIN account_life al
           ON al.CustomerID = ca.CustomerID

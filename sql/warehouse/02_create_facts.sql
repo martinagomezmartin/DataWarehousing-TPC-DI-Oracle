@@ -125,5 +125,7 @@ CREATE TABLE "AUDIT" (
     "DATE"     DATE,
     Attribute  VARCHAR2(50)  NOT NULL,
     Value      NUMBER(15),
-    DValue     NUMBER(15,5)
+    -- SNUM(15,5) in Table 3.2.23 leaves 10 integer digits, but the generator
+    -- writes ONE_YEAR_IN_MILLISECONDS = 31557600000 (11 digits): widened.
+    DValue     NUMBER(20,5)
 );

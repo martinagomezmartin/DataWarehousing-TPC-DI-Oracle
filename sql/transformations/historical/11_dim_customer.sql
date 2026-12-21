@@ -71,9 +71,12 @@ FROM (
             a.C_NAT_TX_ID AS NationalTaxID,
             a.C_LCL_TX_ID AS LocalTaxID,
             -- Status changes only with NEW and INACT; UPDCUST keeps it.
+            -- Clause 4.5.4 writes 'ACTIVE'/'INACTIVE', but the incremental
+            -- updates copy StatusType.ST_NAME and the audit checks for
+            -- 'Active'/'Inactive', so the StatusType names are used.
             CASE a.ACTIONTYPE
-                WHEN 'NEW' THEN 'ACTIVE'
-                WHEN 'INACT' THEN 'INACTIVE'
+                WHEN 'NEW' THEN 'Active'
+                WHEN 'INACT' THEN 'Inactive'
             END AS Status,
             -- Phone numbers (Clause 4.5.4.3): country, area and local parts,
             -- then the extension if there is one.
