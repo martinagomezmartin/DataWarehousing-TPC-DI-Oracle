@@ -6,6 +6,8 @@
 -- (UNION ALL) instead of one join with OR, so each can use an index or a hash.
 -- FINWIRE fields keep their fixed-width padding in staging, so values are trimmed.
 
+-- depends on DimCompany, STG_FINWIRE_FIN
+
 INSERT INTO Financial (
     SK_CompanyID, FI_YEAR, FI_QTR, FI_QTR_START_DATE, FI_REVENUE, FI_NET_EARN,
     FI_BASIC_EPS, FI_DILUT_EPS, FI_MARGIN, FI_INVENTORY, FI_ASSETS,
@@ -21,21 +23,24 @@ WITH fin AS (
             THEN TRIM(f.CONAMEORCIK) END AS CompanyName
     FROM STG_FINWIRE_FIN f
 ),
+--which company each quarterly financial record belongs to 
+--CoNameOrCIK can be either a CIK or a company CompanyName
 with_company AS (
     SELECT fin.*, co.SK_CompanyID
     FROM fin
     JOIN DimCompany co
       ON co.CompanyID = fin.CompanyCIK
-     AND co.EffectiveDate <= fin.PostedDate
+     AND co.EffectiveDate <= fin.PostedDate 
      AND fin.PostedDate < co.EndDate
-    UNION ALL
+    --a company can have several versions
+    UNION ALL --using union instead of or to be able to use indexes and hash joins
     SELECT fin.*, co.SK_CompanyID
     FROM fin
     JOIN DimCompany co
       ON co.Name = fin.CompanyName
-     AND co.EffectiveDate <= fin.PostedDate
+     AND co.EffectiveDate <= fin.PostedDate 
      AND fin.PostedDate < co.EndDate
-)
+)--TO BE aware: If two different companies ever shared a name on the same date, the record would be inserted twice.
 SELECT
     SK_CompanyID,
     CAST(YEAR AS NUMBER(4)),
