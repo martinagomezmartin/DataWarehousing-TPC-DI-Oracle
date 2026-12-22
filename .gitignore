@@ -5,6 +5,7 @@ data/
 # Virtual environment
 venv/
 .venv/
+*.env
 
 
 # caches
@@ -16,4 +17,4 @@ __pycache__/
 #Others
 oracle-docker/
 Images/
-
+Draft_files/

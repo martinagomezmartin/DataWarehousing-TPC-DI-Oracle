@@ -125,5 +125,5 @@ CREATE TABLE "AUDIT" (
     "DATE"     DATE,
     Attribute  VARCHAR2(50)  NOT NULL,
     Value      NUMBER(15),
-    DValue     NUMBER(15,5)
+    DValue     NUMBER(20,5)
 );
