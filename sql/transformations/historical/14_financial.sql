@@ -1,10 +1,5 @@
 -- Financial (Clause 4.5.14): the FIN records of the FINWIRE files, one row
 -- per company and quarter (the data has no restated quarters).
--- The company is the DimCompany record valid on the PTS date. CoNameOrCIK is
--- a CIK when it is 10 characters long, otherwise a company name (60
--- characters), as in DimSecurity. The two cases are two separate joins
--- (UNION ALL) instead of one join with OR, so each can use an index or a hash.
--- FINWIRE fields keep their fixed-width padding in staging, so values are trimmed.
 
 -- depends on DimCompany, STG_FINWIRE_FIN
 

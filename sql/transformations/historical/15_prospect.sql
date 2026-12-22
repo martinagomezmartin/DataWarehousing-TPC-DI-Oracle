@@ -1,10 +1,4 @@
 -- Prospect (Clause 4.5.15): every row of Prospect.csv.
---   * SK_RecordDateID and SK_UpdateDateID: the DimDate key of the Batch Date;
---   * IsCustomer: 1 if the prospect matches a current, Active DimCustomer
---     record on FirstName, LastName, AddressLine1, AddressLine2 and
---     PostalCode, upper-cased (AddressLine2 may be NULL on both sides);
---   * MarketingNameplate: the tags of Clause 4.5.15.1, in order, joined by
---     '+', NULL if none applies (same rule as in 11_dim_customer.sql).
 -- DimCustomer must be loaded first.
 
 INSERT INTO Prospect (
@@ -14,6 +8,7 @@ INSERT INTO Prospect (
     NumberChildren, MaritalStatus, Age, CreditRating, OwnOrRentFlag, Employer,
     NumberCreditCards, NetWorth, MarketingNameplate
 )
+-- get the batch date (only one date in the stagging table as it is deleted before a new load)
 WITH batch_date AS (
     SELECT d.SK_DateID
     FROM STG_BATCH_DATE b
@@ -29,6 +24,7 @@ customers AS (
         UPPER(PostalCode) AS postal
     FROM DimCustomer
     WHERE IsCurrent = 1 AND Status = 'Active'
+    -- isCurrent = 1 latest record
 ),
 prospects AS (
     SELECT
@@ -46,7 +42,7 @@ SELECT
     p.AGENCYID,
     bd.SK_DateID,
     bd.SK_DateID,
-    1,
+    1, --For historical load, BatchID is always 1
     CASE WHEN c.first_name IS NOT NULL THEN 1 ELSE 0 END,
     p.LASTNAME,
     p.FIRSTNAME,
@@ -85,6 +81,7 @@ SELECT
             THEN '+Inherited' END,
     2)
 FROM prospects p
+--staging guarantees that table holds exactly one row for batch date
 CROSS JOIN batch_date bd
 LEFT JOIN customers c
   ON c.first_name = UPPER(p.FIRSTNAME)
@@ -92,6 +89,10 @@ LEFT JOIN customers c
  AND c.address1 = UPPER(p.ADDRESSLINE1)
  AND c.address2 = NVL(UPPER(p.ADDRESSLINE2), '~')
  AND c.postal = UPPER(p.POSTALCODE);
+
+
+
+
 
 -- Clause 4.5.15.2: one Status message with the number of rows inserted.
 INSERT INTO DImessages (
