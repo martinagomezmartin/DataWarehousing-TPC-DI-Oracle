@@ -376,6 +376,21 @@ query modification, and the audit file loader.
 
 ---
 
+### 3.10 Metric: `benchmark.py`
+
+`python -m python.benchmark.benchmark 3 [6 15 30]` runs the root `main.py`
+(every phase) for each scale factor, then reads the four PCR timestamps from
+`DImessages` and the source row counts of each batch from `digen_report.txt`
+and computes EH = CT1 - CT0, EI1, EI2 (rounded up to 0.1 s, Clause 7.1.1),
+TH = RH / EH, TI = RI / max(EI, 1800) and TPC_DI_RPS = trunc(sqrt(TH x
+min(TI1, TI2))) (Clauses 7.5, 7.6), appended to `results/benchmark.csv`.
+`--only-metrics` computes them for the last run without running it. The
+data of scale factor N is `data/sfN/` if it exists, otherwise `data/`; its
+`digen_report.txt` must say `Scale Factor: N`, and every folder is checked
+before the first run starts. At SF3 the incremental updates take far less
+than 1800 s, so TI1 and TI2 are set by the floor (about 19,900 / 1800 = 11
+rows/s) whatever their real speed.
+
 ## 4. Disclosure: changes to the TPC-supplied queries (OID 3-1, 3-2)
 
 Clause 3.4.11 allows changes to the supplied SQL when the database cannot

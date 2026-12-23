@@ -7,6 +7,11 @@ Run from the root of the repository:
 
 With --only-metrics the pipeline is not started: the script only reads the
 times of the last run, which are already in the DImessages table.
+
+The pipeline is the root main.py (every phase, from Initialization to the
+audit). The data of scale factor N is taken from data/sfN/ if it exists,
+otherwise from data/; either way its digen_report.txt must say
+"Scale Factor: N", so the results are never labelled with the wrong one.
 """
 
 import csv
@@ -18,9 +23,12 @@ from pathlib import Path
 from python.utils.oracle_connection import get_connection
 
 
+ROOT = Path(__file__).resolve().parents[2]
+DATA_ROOT = ROOT / "data"
+
 # The program that runs all the phases. It receives the data folder.
-PIPELINE_MODULE = "python.staging.main"
-RESULT_FILE = Path("results/benchmark.csv")
+PIPELINE_SCRIPT = ROOT / "main.py"
+RESULT_FILE = ROOT / "results" / "benchmark.csv"
 COLUMNS = [
     "scale_factor", "rows_batch1", "rows_batch2", "rows_batch3",
     "seconds_historical", "seconds_incremental1", "seconds_incremental2",
@@ -28,11 +36,40 @@ COLUMNS = [
 ]
 
 
+def read_scale_factor(data_folder):
+    """The scale factor written by DIGen in digen_report.txt, or None."""
+    report = Path(data_folder) / "digen_report.txt"
+    if not report.is_file():
+        return None
+    for line in report.read_text().splitlines():
+        if line.strip().startswith("Scale Factor:"):
+            return line.split(":", 1)[1].strip()
+    return None
+
+
+def find_data_folder(scale_factor, data_root=DATA_ROOT):
+    """data/sfN/ if it exists, otherwise data/, if DIGen made it with scale factor N."""
+    candidates = [Path(data_root) / f"sf{scale_factor}", Path(data_root)]
+    found = []
+    for folder in candidates:
+        if not folder.is_dir():
+            continue
+        generated = read_scale_factor(folder)
+        if generated == str(scale_factor):
+            return folder
+        found.append(f"{folder} (scale factor {generated or 'unknown'})")
+    raise FileNotFoundError(
+        f"No data for scale factor {scale_factor}: looked in "
+        + ", ".join(str(c) for c in candidates)
+        + (". Found: " + ", ".join(found) if found else "")
+    )
+
+
 def run_pipeline(data_folder):
-    """Start the full pipeline and stop everything if it fails."""
-    command = [sys.executable, "-m", PIPELINE_MODULE, str(data_folder)]
+    """Start the full pipeline (root main.py) and stop everything if it fails."""
+    command = [sys.executable, str(PIPELINE_SCRIPT), "--data-dir", str(data_folder)]
     print("Running:", " ".join(command))
-    subprocess.run(command, check=True)
+    subprocess.run(command, check=True, cwd=ROOT)
 
 
 def read_row_counts(data_folder):
@@ -119,9 +156,12 @@ def main():
         print("--only-metrics works with one scale factor: the last one you ran")
         return
 
+    # Every scale factor's data is found before the first (long) run starts.
+    data_folders = {sf: find_data_folder(sf) for sf in scale_factors}
+
     for scale_factor in scale_factors:
-        data_folder = Path("data") / f"sf{scale_factor}"
-        print(f"===== Scale factor {scale_factor} =====")
+        data_folder = data_folders[scale_factor]
+        print(f"===== Scale factor {scale_factor} ({data_folder}) =====")
         if not only_metrics:
             run_pipeline(data_folder)
         result = compute_metrics(
