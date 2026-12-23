@@ -10,7 +10,9 @@ Status at the time of writing: Initialization and the Historical Load (Batch1)
 are complete and validated; batch validation, phase complete records, the
 visibility queries and the Automated Audit run on Oracle, and every audit test
 that concerns Batch1 is OK (164 of 194; the other 30 need Batch2 and Batch3). The Incremental
-Updates (Batch2, Batch3) are not implemented yet.
+Updates (Batch2, Batch3) are written and wired into `main.py`, which now runs
+every phase in one command, but they have not been run on Oracle yet. The
+visibility-query scheduler (Clause 7.3) is not implemented yet.
 
 ---
 
@@ -46,14 +48,18 @@ Reasons for this design:
 - The staging layer can be checked independently: its row counts must equal
   the file line counts.
 
-The phases (Clause 7.2) are run by `main.py`:
+The phases (Clause 7.2) are run by `main.py`, in one uninterrupted run
+(Clause 7.2.2.2); `--stop-after historical|incremental1|incremental2|audit`
+ends a development run early. Every batch's files are checked before
+Initialization drops anything, so a missing file cannot stop the run halfway:
 
 | Phase | What runs | Ends with |
 |---|---|---|
 | Initialization (not timed) | drop and recreate every staging and warehouse table | batch validation query + PCR, BatchID 0 |
 | Historical Load (timed) | stage Batch1, transformations 00 to 19 | batch validation query + PCR, BatchID 1 |
-| Incremental Update 1 and 2 | *not implemented yet* | batch validation query + PCR |
-| Automated Audit | `python -m python.validation.audit` | audit report |
+| Incremental Update 1 (timed) | stage Batch2, the 8 incremental steps (`incremental_load.py`, batch 2) | batch validation query + PCR, BatchID 2 |
+| Incremental Update 2 (timed) | the same code with Batch3 (Clause 7.2.5.2) | batch validation query + PCR, BatchID 3 |
+| Automated Audit (not timed) | final visibility query 1, load the audit files, audit query (`audit.py`; also alone: `python -m python.validation.audit`) | audit report |
 
 Phase times are the differences between the PCR timestamps in `DImessages`
 (Clause 7.5).

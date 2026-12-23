@@ -86,10 +86,15 @@ def incremental_scripts(sql_folder=SQL_FOLDER):
     return scripts
 
 
-def run_incremental_load(batch_id, data_folder=DATA_FOLDER):
-    """Check the staged batch, then run every script of the folder in order."""
+def run_incremental_load(batch_id, data_folder=DATA_FOLDER, connection=None):
+    """Check the staged batch, then run every script of the folder in order.
+
+    Uses `connection` if given (and leaves it open), otherwise opens one.
+    """
     scripts = incremental_scripts()
-    connection = get_connection()
+    owns_connection = connection is None
+    if owns_connection:
+        connection = get_connection()
     try:
         cursor = connection.cursor()
         try:
@@ -106,7 +111,8 @@ def run_incremental_load(batch_id, data_folder=DATA_FOLDER):
         connection.rollback()
         raise
     finally:
-        connection.close()
+        if owns_connection:
+            connection.close()
     print(f"Incremental load of batch {batch_id} finished")
 
 

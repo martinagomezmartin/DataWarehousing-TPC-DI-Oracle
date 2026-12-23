@@ -98,5 +98,89 @@ class RunHistoricalTests(unittest.TestCase):
                 self.run_with_mocks(directory, initialize_tables=True)
 
 
+class RunBenchmarkTests(unittest.TestCase):
+    """The whole run: phase order, batches, --stop-after, early file checks."""
+
+    def run_with_mocks(self, data_directory, stop_after="audit"):
+        calls = []
+        patches = (
+            mock.patch.object(main, "initialize", lambda c: calls.append("init")),
+            mock.patch.object(main, "stage_batch",
+                              lambda d, c: calls.append(("stage", Path(d).name))),
+            mock.patch.object(main, "run_historical_load",
+                              lambda c, workers: calls.append("historical")),
+            mock.patch.object(main, "run_incremental_load",
+                              lambda b, d, c: calls.append(("incremental", b))),
+            mock.patch.object(main, "run_batch_validation",
+                              lambda c: calls.append("validate")),
+            mock.patch.object(main, "run_automated_audit",
+                              lambda c, d: calls.append("audit") or [("t", None, "OK", "d")]),
+        )
+        with contextlib.ExitStack() as stack:
+            for patch in patches:
+                stack.enter_context(patch)
+            stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
+            main.run_benchmark(data_directory, FakeConnection(), stop_after=stop_after)
+        return calls
+
+    def make_staging_area(self, directory):
+        """Every file of Batch1, Batch2 and Batch3 (empty files are enough)."""
+        root = Path(directory)
+        for batch_id in (1, 2, 3):
+            batch = root / f"Batch{batch_id}"
+            batch.mkdir()
+            for name in main.missing_files(batch, incremental=batch_id > 1):
+                if name == "FINWIREyyyyQq":
+                    name = "FINWIRE2017Q1"
+                (batch / name).write_text("")
+        return root
+
+    def test_full_run_runs_every_phase_in_order(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = self.make_staging_area(directory)
+
+            calls = self.run_with_mocks(root)
+
+        self.assertEqual(calls, [
+            "init", "validate",                                         # PCR 0
+            ("stage", "Batch1"), "historical", "validate",              # PCR 1
+            ("stage", "Batch2"), ("incremental", 2), "validate",        # PCR 2
+            ("stage", "Batch3"), ("incremental", 3), "validate",        # PCR 3
+            "audit",
+        ])
+
+    def test_stop_after_ends_the_run_early(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = self.make_staging_area(directory)
+
+            historical = self.run_with_mocks(root, "historical")
+            first_update = self.run_with_mocks(root, "incremental1")
+
+        self.assertEqual(historical[-1], "validate")
+        self.assertNotIn(("stage", "Batch2"), historical)
+        self.assertEqual(first_update[-3:], [("stage", "Batch2"), ("incremental", 2), "validate"])
+        self.assertNotIn(("stage", "Batch3"), first_update)
+
+    def test_a_missing_incremental_file_stops_the_run_before_initialization(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = self.make_staging_area(directory)
+            (root / "Batch3" / "Trade.txt").unlink()
+
+            with self.assertRaisesRegex(FileNotFoundError, "Batch3: missing Trade.txt"):
+                self.run_with_mocks(root)
+
+    def test_a_missing_batch_folder_is_reported(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = self.make_staging_area(directory)
+            for path in sorted((root / "Batch2").iterdir()):
+                path.unlink()
+            (root / "Batch2").rmdir()
+
+            with self.assertRaisesRegex(FileNotFoundError, "no folder .*Batch2"):
+                self.run_with_mocks(root)
+            # A Historical-Load-only run does not need Batch2.
+            self.assertEqual(self.run_with_mocks(root, "historical")[0], "init")
+
+
 if __name__ == "__main__":
     unittest.main()
