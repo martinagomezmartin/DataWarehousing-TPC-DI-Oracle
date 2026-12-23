@@ -1,4 +1,25 @@
 import os
+from pathlib import Path
+
+
+# Find the project root
+ROOT = Path(__file__).resolve().parents[2]
+
+# Look for a local configuration file
+ENV_FILE = ROOT / "oracle.env"
+
+if not ENV_FILE.is_file():
+    ENV_FILE = ROOT / ".env"
+
+
+# Load the file only if Oracle settings are missing
+if ENV_FILE.is_file() and not all(
+    os.environ.get(key)
+    for key in ("ORACLE_USER", "ORACLE_PASSWORD", "ORACLE_DSN")
+):
+    from dotenv import load_dotenv
+
+    load_dotenv(ENV_FILE, override=False)
 
 
 def get_connection():
