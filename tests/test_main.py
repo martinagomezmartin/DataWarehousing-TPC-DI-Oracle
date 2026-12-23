@@ -39,6 +39,24 @@ class InitializeTests(unittest.TestCase):
         self.assertEqual(len(created), 22)
         self.assertEqual(created, dropped)
 
+    def test_support_tables_are_created_and_dropped(self):
+        # The batch validation query writes to DImessages right after
+        # Initialization, and the audit phase loads "AUDIT".
+        def names(prefix, scripts):
+            return {
+                statement.split()[len(prefix.split())]
+                for script in scripts
+                for statement in split_sql_statements(script.read_text())
+                if statement.startswith(prefix)
+            }
+
+        created = names("CREATE TABLE", main.CREATE_SCRIPTS)
+        dropped = names("DROP TABLE IF EXISTS", main.DROP_SCRIPTS)
+        for table in ("DImessages", '"AUDIT"'):
+            with self.subTest(table=table):
+                self.assertIn(table, created)
+                self.assertIn(table, dropped)
+
 
 class RunHistoricalTests(unittest.TestCase):
     def run_with_mocks(self, data_directory, initialize_tables):

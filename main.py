@@ -39,6 +39,8 @@ CREATE_SCRIPTS = (
     ROOT / "sql/warehouse/02_create_facts.sql",
     ROOT / "sql/warehouse/03_create_relationships.sql",
     ROOT / "sql/warehouse/04_create_indexes.sql",
+    # DImessages (validation, PCR, alerts) and "AUDIT" (audit phase).
+    ROOT / "sql/warehouse/05_support_tables.sql",
 )
 
 
