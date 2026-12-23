@@ -1,88 +1,191 @@
-# TPC-DI 
+# TPC-DI on Oracle
 
-## Repo Structure
+An implementation of the TPC-DI v1.1.0 benchmark (`TPC-DI_v1.1.0.pdf`) on
+Oracle Database Free, at scale factor 3. It is an ELT pipeline in two layers
+inside one Oracle schema:
+
+1. **Staging** (`python/staging/`): Python reads the generated files and
+   inserts them, unchanged, into `STG_*` tables (every column `VARCHAR2`).
+2. **Warehouse** (`sql/transformations/`): set-based SQL does all typing,
+   lookups, history tracking and alerts, into the tables of Clause 3.2.
+
+The root `main.py` runs the whole benchmark: Initialization, Historical Load,
+Incremental Update 1, Incremental Update 2 and the automated audit.
+Design decisions, changes and deviations from the specification are recorded
+in `docs/implementation_notes.md`.
+
+## Repository structure
 
 ```
-TPC_DI/
+DataWarehousing-TPC-DI-Oracle/
+├── main.py                         whole benchmark: all phases, in order
+├── requirements.txt                oracledb, python-dotenv
+├── .env                            database settings (gitignored, see Setup)
+├── ClauseSummary.md, Tasks.md, TPC-DI_v1.1.0.pdf
 │
-├── data/
-│   ├── Batch1/
-│   ├── Batch2/
-│   └── Batch3/
+├── data/                           generated data (gitignored)
+│   ├── Batch1/  Batch2/  Batch3/   Historical Load, Incremental Updates 1 and 2
+│   └── digen_report.txt            row counts and scale factor, read by the benchmark
 │
 ├── python/
 │   ├── staging/
-│   │   ├── customer/
-│   │   │   ├── parse_customer.py
-│   │   │   └── load_customer.py
-│   │   ├── transactions/
-│   │   │   ├── parse_trade.py
-│   │   │   └── load_trade.py
-│   │   ├── finwire/
-│   │   │   ├── parse_finwire.py
-│   │   │   └── load_finwire.py
-│   │   └── main_loader.py
-│   │
+│   │   ├── main.py                 stages one batch folder, then checks it
+│   │   ├── sources.py              the 17 TXT/CSV sources: table, delimiter, columns
+│   │   ├── load_delimited.py       one loader for all TXT/CSV files
+│   │   ├── customer/parse_customer_mgmt.py   CustomerMgmt.xml
+│   │   ├── finwire/                FINWIRE parser and loader
+│   │   └── tests/
+│   ├── warehouse/
+│   │   ├── historical_load.py      runs sql/transformations/historical (HISTORICAL_STEPS)
+│   │   ├── incremental_load.py     runs sql/transformations/incremental for batch 2 or 3
+│   │   └── tests/
+│   ├── validation/
+│   │   ├── tpc_queries.py          reads the TPC queries, with the Oracle changes
+│   │   ├── visibility.py           visibility queries during the Incremental Updates
+│   │   ├── load_audit.py           loads the *_audit.csv files into "AUDIT"
+│   │   ├── audit.py                automated audit phase
+│   │   └── tests/
+│   ├── benchmark/
+│   │   ├── benchmark.py            runs main.py, computes TPC_DI_RPS
+│   │   └── tests/
 │   └── utils/
-│       ├── oracle_connection.py
-│       └── file_utils.py
+│       ├── oracle_connection.py    connection from ORACLE_* (or .env)
+│       └── statistics.py           optimizer statistics after each load
 │
 ├── sql/
-│   ├── staging/
-│   │   ├── 01_create_staging.sql
-│   │   └── drop_staging.sql
-│   │
-│   ├── warehouse/
-│   │   ├── 01_create_dimensions.sql
-│   │   ├── 02_create_facts.sql
-│   │   └── 03_create_relationships.sql
-│   │
+│   ├── create_all.sql              same DDL as main.py, for SQL*Plus / SQLcl
+│   ├── staging/                    STG_* tables (create, drop)
+│   ├── warehouse/                  dimensions, facts, keys, indexes,
+│   │                               DImessages and "AUDIT", drop script
 │   ├── transformations/
-│   │   ├── historical/
-│   │   ├── incremental/
-│   │   └── common/
-│   │
-│   └── validation/
-│       ├── batch_validation.sql
-│       └── audit.sql
+│   │   ├── historical/             00_reset.sql … 19_fact_market_history.sql
+│   │   └── incremental/            01_dim_customer.sql … 08_fact_watches.sql
+│   └── validation/                 official TPC queries (tpcdi_*.sql, unchanged)
 │
-├── results/
-│
-└── main.py
+├── tests/test_main.py              tests of the root main.py
+├── docs/                           implementation notes, report sections
+├── results/benchmark.csv           one line per benchmark run
+├── oracle-docker/                  Oracle container scripts (gitignored)
+└── Tools/                          DIGen data generator (gitignored)
+```
 
-````
+## Setup
 
-## Running the Historical Load
+### 1. Oracle Database
 
-Create a `.env` file at the repository root. It is gitignored, and the same
-file is used by Docker (`oracle-docker/setup.sh` links `oracle-docker/.env` to
-it) and by Python:
+Start Oracle Database Free.
+
+Any Oracle 23ai database works: only the connection settings below matter.
+
+### 2. The `.env` file
+
+Create `.env` at the repository root. The same file serves Docker
+(`oracle-docker/.env` is a link to it) and Python:
 
 ```sh
-ORACLE_USER=TPCDI                    # TPC-DI database user, created by setup.sh
-ORACLE_PASSWORD=change-me            # its password
+ORACLE_USER=YOURUSER              
+ORACLE_PASSWORD=YOURPASSWORD         
 ORACLE_DSN=localhost:1521/FREEPDB1
-ORACLE_SYS_PASSWORD=change-me        # SYSTEM password, used only by Docker
-ORACLE_PORT=1521                     # keep it equal to the port in ORACLE_DSN
+ORACLE_PORT=PORT                    
 ```
 
-Install the dependency with `python3 -m pip install -r requirements.txt`, then
-from the repository root:
+### 3. Python environment
 
 ```sh
-set -a; source .env; set +a      # once per terminal
-python3 main.py                  # drop and recreate all tables, stage data/Batch1, fill the warehouse
-python3 main.py --skip-init      # keep the existing tables
-python3 main.py --data-dir PATH  # Staging Area somewhere else than data/
+python3 -m venv .venv                # once
+source .venv/bin/activate            # in every new terminal
+python -m pip install -r requirements.txt
+set -a; source .env; set +a          # optional: oracle_connection.py also reads .env
 ```
 
-`main.py` runs the Initialization (drop scripts, then the staging and warehouse
-creation scripts; not timed) and the Historical Load (staging of Batch1, then
-the transformations; timed and printed). Each phase ends with the TPC batch
-validation query, which writes the phase complete record (PCR) to
-`DImessages`. The Incremental Updates are not implemented yet.
+### 4. Data
 
-## Validation and Automated Audit
+Generate the data with DIGen from `Tools/` and  move `Batch1`, `Batch2`, `Batch3` and
+the files beside them (`digen_report.txt`, `*_audit.csv`) into `data/`:
+
+```sh
+cd Tools && java -jar DIGen.jar -sf 3 -o output
+```
+Where 3 is the scale factor
+
+For several scale factors, put each one in `data/sfN/` (for example
+`data/sf3/Batch1`).
+
+## Running
+
+All commands run from the repository root, with the virtual environment active.
+
+### The whole benchmark
+
+```sh
+python main.py
+```
+
+It runs, without interruption:
+
+| Phase | What happens | Ends with |
+|---|---|---|
+| Initialization | drop and recreate all tables (not timed) | validation query + PCR |
+| Historical Load | stage `data/Batch1`, run `sql/transformations/historical` | validation query + PCR |
+| Incremental Update 1 | stage `data/Batch2`, run `sql/transformations/incremental` with batch 2 | validation query + PCR |
+| Incremental Update 2 | the same code with `data/Batch3` and batch 3 | validation query + PCR |
+| Automated audit | final visibility query, load `"AUDIT"`, run the audit query | audit report |
+
+Every needed file of every batch is checked before Initialization starts.
+During both Incremental Updates, a separate session runs the visibility
+queries every 4 minutes (Clause 7.3) and prints the longest gap at the end.
+The phase complete records (PCR) are rows in `DImessages`; phase times are the
+differences between their timestamps.
+
+Options:
+
+```sh
+python main.py --stop-after historical    # stop after a phase: historical, incremental1, incremental2, audit
+python main.py --workers 2                # run independent historical steps in parallel
+python main.py --data-dir data/sf3        # data somewhere else than data/
+python main.py --no-visibility            # skip the visibility queries (development only)
+python main.py --skip-init                # keep the existing tables (development only, slow reset)
+```
+
+The incremental steps are not idempotent: after a failure, run again from
+Initialization (`python main.py`).
+
+### The benchmark metric
+
+```sh
+python -m python.benchmark.benchmark 3                  # run main.py on scale factor 3, then compute the metric
+python -m python.benchmark.benchmark 3 --only-metrics   # only compute it, from the last run in DImessages
+python -m python.benchmark.benchmark 3 6                # several scale factors, from data/sf3 and data/sf6
+```
+
+It computes TH, TI1, TI2 and TPC_DI_RPS (Clause 7.6) from the PCR timestamps
+and the row counts in `digen_report.txt`, and appends them to
+`results/benchmark.csv`.
+
+### One part at a time
+
+```sh
+python -m python.staging.main data/Batch2               # stage one batch (and check it)
+python -m python.staging.main data/Batch2 --check-only  # only check what is staged
+python -m python.warehouse.historical_load              # historical transformations on a staged Batch1
+python -m python.warehouse.incremental_load 2           # incremental transformations on a staged Batch2
+python -m python.validation.audit                       # automated audit (can be rerun)
+python -m python.validation.audit --all                 # print every audit test, not only failures
+```
+
+`sql/create_all.sql` creates the same tables as `main.py`'s Initialization,
+from SQL*Plus or SQLcl (`@sql/create_all.sql`).
+
+### Tests
+
+The unit tests use fake connections: no database or data is needed. Test
+modules must be named (there are no `__init__.py` files):
+
+```sh
+python -m unittest python.staging.tests.test_load_delimited python.staging.tests.test_staging_main python.staging.tests.test_customer python.staging.tests.test_reference_finwire python.warehouse.tests.test_historical_load python.warehouse.tests.test_incremental_load python.validation.tests.test_validation python.validation.tests.test_visibility python.benchmark.tests.test_benchmark tests.test_main
+```
+
+## Validation and automated audit
 
 The four TPC queries are kept unchanged in `sql/validation/`
 (`tpcdi_audit.sql`, `tpcdi_validation.sql`, `tpcdi_visibility_1.sql`,
@@ -90,21 +193,17 @@ The four TPC queries are kept unchanged in `sql/validation/`
 changes Oracle needs when it reads them (listed and justified there and in
 `docs/implementation_notes.md`, section 4).
 
-```sh
-python3 -m python.validation.audit         # final visibility query, load "AUDIT", run the audit
-python3 -m python.validation.audit --all   # print every test, not only failures
-```
-
-After the Historical Load alone, 164 of 194 audit tests are OK; the other 30
-need Batch2 and Batch3. `docs/implementation_notes.md` documents every design
-decision, change and deviation for the report.
+The audit phase empties `"AUDIT"`, loads every `*_audit.csv` file of the data
+folder into it and runs the audit query, so it can be rerun. After the
+Historical Load alone, 164 of 194 audit tests are OK; the other 30 need
+Batch2 and Batch3.
 
 ## Staging loaders
 
 One batch directory is loaded into the `STG_` tables with:
 
 ```sh
-python3 -m python.staging.main data/Batch1
+python -m python.staging.main data/Batch1
 ```
 
 The batch number comes from the directory name: `Batch1` is the Historical Load,
@@ -130,91 +229,4 @@ table is truncated before its file is loaded, then the rows sent are compared
 with the rows counted in the table. Each file is committed on its own; if one
 fails, its table is left empty and the batch must be loaded again.
 
-Run the tests with:
 
-```sh
-python3 -m unittest python.staging.tests.test_load_delimited python.staging.tests.test_staging_main python.staging.tests.test_customer python.staging.tests.test_reference_finwire python.warehouse.tests.test_historical_load python.validation.tests.test_validation tests.test_main
-```
-
-### Customer parsing notes (checked on the sf3 data set)
-
-No parsing errors were found in Batch1, Batch2 and Batch3: every line has the
-expected number of fields and no value is longer than its staging column.
-
-| Source | Rows (sf3) | Notes |
-|---|---|---|
-| CustomerMgmt.xml | 14,572 actions, 14,572 rows | Action counts match `CustomerMgmt_audit.csv` (NEW 4728, ADDACCT 4280, UPDACCT 2568, CLOSEACCT 1284, UPDCUST 1284, INACT 428). Element text is kept verbatim (e.g. leading spaces in `CA_NAME`). |
-| HR.csv | 15,000 | The third column (EmployeeFirstName in Clause 2.2.2.10) seems to hold last names in the generated data; the Clause 2.2 order is kept. |
-| Prospect.csv | 14,982 per batch | Full extract in every batch. Some `Employer` values are quoted CSV with escaped quotes (`"Toys ""R"" Us"`); the csv module unquotes them. |
-| Customer.txt / Account.txt | 15 / 30 per incremental batch | Only in Batch2 and Batch3, with `CDC_FLAG` and `CDC_DSN`; Windows line endings (CRLF). |
-| BatchDate.txt | 1 per batch | |
-
-## Historical Load transformations
-
-Once the warehouse tables exist and the Batch1 staging tables are loaded:
-
-```sh
-python -m python.warehouse.historical_load              # one step at a time
-python -m python.warehouse.historical_load --workers 2  # independent steps in parallel
-```
-
-The script runs the files of `sql/transformations/historical/`, one
-transaction per file, and prints the row count and duration of each table.
-Each step declares the steps it depends on (`HISTORICAL_STEPS` in
-`python/warehouse/historical_load.py`); with `--workers N`, a step starts as
-soon as its dependencies are committed, each worker in its own session.
-
-| Step | Table | Source |
-|---|---|---|
-| 00, 01 | (reset, sequences) | empties the tables below, recreates the SK sequences |
-| 02 to 07 | DimDate, DimTime, Industry, StatusType, TaxRate, TradeType | reference files, types converted only |
-| 08 | DimBroker | `STG_HR`, job code 314 |
-| 09 | DimCompany | `STG_FINWIRE_CMP` (+ Alert "Invalid SPRating") |
-| 10 | DimSecurity | `STG_FINWIRE_SEC`, linked to DimCompany |
-| 11 | DimCustomer | `STG_CUSTOMER_MGMT`, `STG_PROSPECT`, TaxRate (+ Alerts tier and DOB) |
-| 12 | DimAccount | `STG_CUSTOMER_MGMT`, linked to DimCustomer and DimBroker |
-| 13 | DimTrade | `STG_TRADE`, `STG_TRADE_HISTORY` (+ Alerts commission and fee) |
-| 14 | Financial | `STG_FINWIRE_FIN`, linked to DimCompany |
-| 15 | Prospect | `STG_PROSPECT`, IsCustomer from DimCustomer (+ Status "Inserted rows") |
-| 16 | FactCashBalances | `STG_CASH_TRANSACTION`, daily running balance per account |
-| 17 | FactHoldings | `STG_HOLDING_HISTORY`, linked to DimTrade |
-| 18 | FactWatches | `STG_WATCH_HISTORY`, ACTV and CNCL paired |
-| 19 | FactMarketHistory | `STG_DAILY_MARKET`, DimSecurity, Financial (+ Alert "No earnings for company") |
-
-What the scripts expect from the warehouse schema:
-
-- table and column names exactly as in Clause 3.2;
-- BOOLEAN columns as `BOOLEAN` (Oracle 23ai) or `NUMBER(1)`: the scripts write 1 or 0;
-- `DimTime.TimeValue` as `VARCHAR2(8)` ('HH:MM:SS'), since Oracle has no TIME type;
-- surrogate keys (`SK_...`) as plain `NUMBER` columns, not identity columns:
-  they are filled by the sequences `SEQ_SK_BROKERID`, `SEQ_SK_COMPANYID`,
-  `SEQ_SK_SECURITYID`, `SEQ_SK_CUSTOMERID` and `SEQ_SK_ACCOUNTID`;
-- Oracle 23ai (Oracle Database Free) for `DROP SEQUENCE IF EXISTS`.
-
-Checked on Oracle with the sf3 data set: row counts and Alert counts equal
-the audit files, and every history-tracking dimension has one current record
-per natural key and contiguous EffectiveDate/EndDate periods. Cash balances,
-52-week highs and lows (with their dates) and P/E ratios were also recomputed
-independently on samples, with no difference.
-
-| Table | Rows | Audit |
-|---|---|---|
-| DimBroker | 4,293 | HR_BROKERS 4,293 |
-| DimCompany | 1,500 | sum of FW_CMP 1,500 |
-| DimSecurity | 3,147 (2,400 securities + 747 records for company changes, Clause 4.4.1.6.1) | sum of FW_SEC 2,400 (the audit requires at least this) |
-| DimCustomer | 6,440 | C_NEW + C_UPDCUST + C_INACT = 6,440 |
-| DimAccount | 16,110 | no direct audit value (CA_ID_HIST is -1) |
-| DimTrade | 390,978 | T_Records 390,978 |
-| Financial | 98,576 | sum of FW_FIN 98,576 |
-| Prospect | 14,982 (IsCustomer 3,409) | P_RECORDS 14,982 (P_C_MATCHING 4,721: matches any customer record ever, see Clause 4.5.15.1) |
-| FactCashBalances | 330,461 | no audit value; one row per account and day with transactions |
-| FactHoldings | 362,342 | HH_RECORDS 362,342 |
-| FactWatches | 720,710 (179,332 removed) | WH_ACTIVE 720,710 |
-| FactMarketHistory | 1,282,768 | DM_RECORDS 1,282,768 |
-| Alerts | tier 251, DOB 8, commission 38, fee 25 | C_TIER_INV 251, C_DOB_TO + C_DOB_TY 8, T_InvalidCommision 38, T_InvalidCharge 25 |
-
-Run the tests with:
-
-```sh
-python -m unittest python.warehouse.tests.test_historical_load
-```
