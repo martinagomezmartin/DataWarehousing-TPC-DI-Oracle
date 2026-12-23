@@ -21,4 +21,4 @@ oracle-docker/
 Images/
 .env
 Draft_files/
-docs/
+.docs
