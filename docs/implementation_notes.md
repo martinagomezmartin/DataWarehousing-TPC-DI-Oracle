@@ -335,9 +335,10 @@ section 4, and runs them. `python/validation/audit.py` runs the audit phase.
   The files are read and loaded by `python/validation/load_audit.py`: it
   reads the header-only first row case-insensitively and with or without a
   BOM, requires the rows of all three batches (an audit of an incomplete
-  run is refused), and refuses to load into a non-empty `"AUDIT"`
-  (Initialization recreates it empty). `audit.py` commits the load before
-  running the audit query, and rolls it back if it fails.
+  run is refused), and refuses to load into a non-empty `"AUDIT"`. The
+  phase (`audit.py`) first empties `"AUDIT"` with `DELETE` in the same
+  transaction, so it can be rerun; it commits before running the audit
+  query, and a failed load is rolled back, restoring the previous rows.
 - `00_reset.sql` now deletes every Batch1 message, so that a rerun of the
   Historical Load does not leave a second set of validation rows (the audit
   expects exactly 24 per batch).

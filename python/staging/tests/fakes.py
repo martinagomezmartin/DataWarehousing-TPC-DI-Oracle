@@ -19,6 +19,9 @@ class FakeCursor:
         truncate = re.match(r'TRUNCATE TABLE ("?\w+"?)', statement)
         if truncate:
             self.connection.table_counts[truncate.group(1)] = 0
+        delete_all = re.match(r'DELETE FROM ("?\w+"?)$', statement)
+        if delete_all:
+            self.connection.table_counts[delete_all.group(1)] = 0
         count = re.match(r'SELECT COUNT\(\*\) FROM ("?\w+"?)( WHERE .*)?$', statement)
         if count:
             table, condition = count.groups()

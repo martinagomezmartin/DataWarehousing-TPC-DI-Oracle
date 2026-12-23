@@ -11,8 +11,9 @@ The audit files are in the Staging Area: Generator_audit.csv and
 Batch<N>_audit.csv beside the batch folders, and one per FINWIRE file and
 per data file inside the batch folders. They are read and loaded by
 python/validation/load_audit.py, which checks that the folder holds one run
-with all three batches and refuses to load into a non-empty "AUDIT" table
-(Initialization recreates it empty).
+with all three batches and refuses to load into a non-empty "AUDIT" table.
+The phase first empties "AUDIT" in the same transaction, so it can be run
+again (a failed load is rolled back and leaves the previous rows).
 """
 
 import argparse
@@ -30,6 +31,10 @@ def run_automated_audit(connection, data_directory, visibility=True):
     if visibility:
         run_visibility_query(connection, 1)
     try:
+        # DELETE, not TRUNCATE (which commits at once): if the load fails,
+        # the rollback restores the previous audit rows.
+        with connection.cursor() as cursor:
+            cursor.execute('DELETE FROM "AUDIT"')
         load_audit(data_directory, connection)
         connection.commit()
     except Exception:

@@ -187,16 +187,32 @@ class AutomatedAuditPhaseTests(unittest.TestCase):
         self.assertEqual(connection.table_counts['"AUDIT"'], 7)
         self.assertEqual(rows, [("t", None, "OK", "d")])
 
-    def test_a_failed_load_is_rolled_back_and_the_query_not_run(self):
+    def test_the_phase_can_run_again_and_replaces_the_audit_rows(self):
         with tempfile.TemporaryDirectory() as directory:
             write_run(Path(directory))
             connection = FakeConnection()
-            connection.table_counts['"AUDIT"'] = 5
 
-            with self.assertRaises(RuntimeError):
+            self.run_phase(connection, directory)
+            calls, _ = self.run_phase(connection, directory)
+
+        self.assertEqual(connection.table_counts['"AUDIT"'], 7)
+        self.assertEqual(connection.statements.count('DELETE FROM "AUDIT"'), 2)
+        self.assertEqual(calls, ["visibility 1", ("audit", 2)])
+
+    def test_a_failed_load_is_rolled_back_and_the_query_not_run(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            write_run(root)
+            for path in root.rglob("*_audit.csv"):
+                if "Batch3" in path.as_posix():
+                    path.unlink()
+            connection = FakeConnection()
+
+            with self.assertRaisesRegex(ValueError, "all three batches"):
                 self.run_phase(connection, directory)
 
         self.assertEqual(connection.rollbacks, 1)
+        self.assertEqual(connection.commits, 0)
 
 
 if __name__ == "__main__":
