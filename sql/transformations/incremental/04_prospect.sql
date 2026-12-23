@@ -1,5 +1,48 @@
 -- Prospect, Incremental Update (Clause 4.6.14)
 
+-- DIMESSAGES: three Status messages. They are written before the MERGE because afterwards inserted and updated rows can no longer be told apart from unchanged ones. Both statements run in the same transaction.
+
+INSERT INTO DImessages (
+    MessageDateAndTime, BatchID, MessageSource, MessageText, MessageType, MessageData
+)
+WITH compared AS (
+    SELECT
+        CASE WHEN t.AgencyID IS NULL THEN 1 ELSE 0 END AS is_new,
+        CASE WHEN t.AgencyID IS NOT NULL AND (
+               DECODE(t.LastName,          p.LASTNAME,          0, 1) = 1
+            OR DECODE(t.FirstName,         p.FIRSTNAME,         0, 1) = 1
+            OR DECODE(t.MiddleInitial,     p.MIDDLEINITIAL,     0, 1) = 1
+            OR DECODE(t.Gender,            p.GENDER,            0, 1) = 1
+            OR DECODE(t.AddressLine1,      p.ADDRESSLINE1,      0, 1) = 1
+            OR DECODE(t.AddressLine2,      p.ADDRESSLINE2,      0, 1) = 1
+            OR DECODE(t.PostalCode,        p.POSTALCODE,        0, 1) = 1
+            OR DECODE(t.City,              p.CITY,              0, 1) = 1
+            OR DECODE(t.State,             p.STATE,             0, 1) = 1
+            OR DECODE(t.Country,           p.COUNTRY,           0, 1) = 1
+            OR DECODE(t.Phone,             p.PHONE,             0, 1) = 1
+            OR DECODE(t.Income,            CAST(p.INCOME AS NUMBER(9)),            0, 1) = 1
+            OR DECODE(t.NumberCars,        CAST(p.NUMBERCARS AS NUMBER(2)),        0, 1) = 1
+            OR DECODE(t.NumberChildren,    CAST(p.NUMBERCHILDREN AS NUMBER(2)),    0, 1) = 1
+            OR DECODE(t.MaritalStatus,     p.MARITALSTATUS,     0, 1) = 1
+            OR DECODE(t.Age,               CAST(p.AGE AS NUMBER(3)),               0, 1) = 1
+            OR DECODE(t.CreditRating,      CAST(p.CREDITRATING AS NUMBER(4)),      0, 1) = 1
+            OR DECODE(t.OwnOrRentFlag,     p.OWNORRENTFLAG,     0, 1) = 1
+            OR DECODE(t.Employer,          p.EMPLOYER,          0, 1) = 1
+            OR DECODE(t.NumberCreditCards, CAST(p.NUMBERCREDITCARDS AS NUMBER(2)), 0, 1) = 1
+            OR DECODE(t.NetWorth,          CAST(p.NETWORTH AS NUMBER(12)),         0, 1) = 1
+        ) THEN 1 ELSE 0 END AS is_updated
+    FROM STG_PROSPECT p
+    LEFT JOIN Prospect t ON t.AgencyID = p.AGENCYID
+)
+SELECT CURRENT_TIMESTAMP, :batch_id, 'Prospect', 'Source rows', 'Status', TO_CHAR(COUNT(*))
+FROM compared
+UNION ALL
+SELECT CURRENT_TIMESTAMP, :batch_id, 'Prospect', 'Inserted rows', 'Status', TO_CHAR(SUM(is_new))
+FROM compared
+UNION ALL
+SELECT CURRENT_TIMESTAMP, :batch_id, 'Prospect', 'Updated rows', 'Status', TO_CHAR(SUM(is_updated))
+FROM compared;
+
 
 MERGE INTO Prospect t
 USING (
@@ -124,48 +167,3 @@ WHEN NOT MATCHED THEN INSERT (
     s.children_n, s.MARITALSTATUS, s.age_n, s.credit_n, s.OWNORRENTFLAG, s.EMPLOYER,
     s.cards_n, s.networth_n, s.nameplate
 );
-
-
-
--- DIMESSAGES: three Status messages. They are written before the MERGE because afterwards inserted and updated rows can no longer be told apart from unchanged ones. Both statements run in the same transaction.
-
-INSERT INTO DImessages (
-    MessageDateAndTime, BatchID, MessageSource, MessageText, MessageType, MessageData
-)
-WITH compared AS (
-    SELECT
-        CASE WHEN t.AgencyID IS NULL THEN 1 ELSE 0 END AS is_new,
-        CASE WHEN t.AgencyID IS NOT NULL AND (
-               DECODE(t.LastName,          p.LASTNAME,          0, 1) = 1
-            OR DECODE(t.FirstName,         p.FIRSTNAME,         0, 1) = 1
-            OR DECODE(t.MiddleInitial,     p.MIDDLEINITIAL,     0, 1) = 1
-            OR DECODE(t.Gender,            p.GENDER,            0, 1) = 1
-            OR DECODE(t.AddressLine1,      p.ADDRESSLINE1,      0, 1) = 1
-            OR DECODE(t.AddressLine2,      p.ADDRESSLINE2,      0, 1) = 1
-            OR DECODE(t.PostalCode,        p.POSTALCODE,        0, 1) = 1
-            OR DECODE(t.City,              p.CITY,              0, 1) = 1
-            OR DECODE(t.State,             p.STATE,             0, 1) = 1
-            OR DECODE(t.Country,           p.COUNTRY,           0, 1) = 1
-            OR DECODE(t.Phone,             p.PHONE,             0, 1) = 1
-            OR DECODE(t.Income,            CAST(p.INCOME AS NUMBER(9)),            0, 1) = 1
-            OR DECODE(t.NumberCars,        CAST(p.NUMBERCARS AS NUMBER(2)),        0, 1) = 1
-            OR DECODE(t.NumberChildren,    CAST(p.NUMBERCHILDREN AS NUMBER(2)),    0, 1) = 1
-            OR DECODE(t.MaritalStatus,     p.MARITALSTATUS,     0, 1) = 1
-            OR DECODE(t.Age,               CAST(p.AGE AS NUMBER(3)),               0, 1) = 1
-            OR DECODE(t.CreditRating,      CAST(p.CREDITRATING AS NUMBER(4)),      0, 1) = 1
-            OR DECODE(t.OwnOrRentFlag,     p.OWNORRENTFLAG,     0, 1) = 1
-            OR DECODE(t.Employer,          p.EMPLOYER,          0, 1) = 1
-            OR DECODE(t.NumberCreditCards, CAST(p.NUMBERCREDITCARDS AS NUMBER(2)), 0, 1) = 1
-            OR DECODE(t.NetWorth,          CAST(p.NETWORTH AS NUMBER(12)),         0, 1) = 1
-        ) THEN 1 ELSE 0 END AS is_updated
-    FROM STG_PROSPECT p
-    LEFT JOIN Prospect t ON t.AgencyID = p.AGENCYID
-)
-SELECT CURRENT_TIMESTAMP, :batch_id, 'Prospect', 'Source rows', 'Status', TO_CHAR(COUNT(*))
-FROM compared
-UNION ALL
-SELECT CURRENT_TIMESTAMP, :batch_id, 'Prospect', 'Inserted rows', 'Status', TO_CHAR(SUM(is_new))
-FROM compared
-UNION ALL
-SELECT CURRENT_TIMESTAMP, :batch_id, 'Prospect', 'Updated rows', 'Status', TO_CHAR(SUM(is_updated))
-FROM compared;

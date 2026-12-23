@@ -1,77 +1,17 @@
-import re
+"""Parsing tests for the customer sources: CustomerMgmt.xml and the CSV files.
+
+The loading itself is tested in test_load_delimited.py and test_staging_main.py.
+"""
+
 import tempfile
 import unittest
 from pathlib import Path
 
-from python.staging.customer.load_customer import (
-    CUSTOMER_TABLES,
-    load_customer_data,
-    load_customer_file,
-    parse_delimited_file,
-)
 from python.staging.customer.parse_customer_mgmt import (
     CUSTOMER_MGMT_COLUMNS,
     parse_customer_mgmt_file,
 )
-
-
-class FakeCursor:
-    """Records statements and keeps a row count per table, like Oracle would."""
-
-    def __init__(self, table_counts):
-        self.table_counts = table_counts
-        self.calls = []
-        self.last_count = None
-        self.closed = False
-
-    def execute(self, statement):
-        self.calls.append((statement, None))
-        delete = re.match(r"DELETE FROM (\w+)", statement)
-        if delete:
-            self.table_counts[delete.group(1)] = 0
-            return
-        count = re.match(r"SELECT COUNT\(\*\) FROM (\w+)", statement)
-        if count:
-            self.last_count = self.table_counts.get(count.group(1), 0)
-
-    def fetchone(self):
-        return (self.last_count,)
-
-    def executemany(self, statement, records):
-        records = list(records)
-        self.calls.append((statement, records))
-        table = re.match(r"INSERT INTO (\w+)", statement).group(1)
-        self.table_counts[table] = self.table_counts.get(table, 0) + len(records)
-
-    def close(self):
-        self.closed = True
-
-
-class FakeConnection:
-    def __init__(self):
-        self.table_counts = {}
-        self.fake_cursor = FakeCursor(self.table_counts)
-        self.commits = 0
-        self.rollbacks = 0
-        self.closed = False
-
-    def cursor(self):
-        return self.fake_cursor
-
-    def commit(self):
-        self.commits += 1
-
-    def rollback(self):
-        self.rollbacks += 1
-
-    def close(self):
-        self.closed = True
-
-    def inserts(self, table_name):
-        return [
-            records for statement, records in self.fake_cursor.calls
-            if statement.startswith(f"INSERT INTO {table_name} ")
-        ]
+from python.staging.load_delimited import parse_delimited_file
 
 
 CUSTOMER_MGMT_XML = """<?xml version="1.0" encoding="UTF-8"?>
@@ -121,12 +61,6 @@ def row_as_dict(row):
     return dict(zip(CUSTOMER_MGMT_COLUMNS, row))
 
 
-def write_delimited_source(directory, source_name, rows=1):
-    _, file_name, delimiter, columns = CUSTOMER_TABLES[source_name]
-    line = delimiter.join(["x"] * len(columns)) + "\n"
-    (directory / file_name).write_text(line * rows, encoding="utf-8")
-
-
 class DelimitedParsingTests(unittest.TestCase):
     def test_csv_quoting_empty_fields_and_whitespace(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -151,24 +85,6 @@ class DelimitedParsingTests(unittest.TestCase):
 
             with self.assertRaisesRegex(ValueError, "Account.txt:1: expected 8"):
                 list(parse_delimited_file(path, "|", expected_fields=8))
-
-    def test_cdc_fields_are_kept_for_incremental_files(self):
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "Account.txt"
-            path.write_text("I|12860|9008|11473|4728||1|ACTV\n", encoding="utf-8")
-            connection = FakeConnection()
-
-            self.assertEqual(load_customer_file(path, "Account", connection), 1)
-
-            (rows,) = connection.inserts("STG_ACCOUNT")
-            statement = connection.fake_cursor.calls[1][0]
-            self.assertIn("CDC_FLAG", statement)
-            self.assertIn("CDC_DSN", statement)
-            self.assertEqual(
-                rows, [("I", "12860", "9008", "11473", "4728", None, "1", "ACTV")]
-            )
-            self.assertEqual(connection.commits, 1)
-            self.assertFalse(connection.closed)
 
 
 class CustomerMgmtParsingTests(unittest.TestCase):
@@ -216,100 +132,6 @@ class CustomerMgmtParsingTests(unittest.TestCase):
 
             with self.assertRaisesRegex(ValueError, "action 3: Customer is missing C_ID"):
                 list(parse_customer_mgmt_file(path))
-
-
-class CustomerBatchLoaderTests(unittest.TestCase):
-    def test_historical_batch_loads_xml_hr_prospect_and_batch_date(self):
-        with tempfile.TemporaryDirectory() as directory:
-            batch_directory = Path(directory)
-            (batch_directory / "CustomerMgmt.xml").write_text(
-                CUSTOMER_MGMT_XML, encoding="utf-8"
-            )
-            for source_name in ("HR", "Prospect", "BatchDate"):
-                write_delimited_source(batch_directory, source_name)
-            connection = FakeConnection()
-
-            counts = load_customer_data(batch_directory, connection, batch_size=2)
-
-            self.assertEqual(
-                counts,
-                {"CustomerMgmt": 4, "HR": 1, "Prospect": 1, "BatchDate": 1},
-            )
-            self.assertEqual(
-                [len(rows) for rows in connection.inserts("STG_CUSTOMER_MGMT")],
-                [2, 2],
-            )
-            self.assertEqual(connection.commits, 1)
-            self.assertEqual(connection.rollbacks, 0)
-
-    def test_incremental_batch_loads_customer_and_account(self):
-        with tempfile.TemporaryDirectory() as directory:
-            batch_directory = Path(directory)
-            for source_name in ("Customer", "Account", "Prospect", "BatchDate"):
-                write_delimited_source(batch_directory, source_name)
-            connection = FakeConnection()
-
-            counts = load_customer_data(batch_directory, connection)
-
-            self.assertEqual(
-                counts,
-                {"Customer": 1, "Account": 1, "Prospect": 1, "BatchDate": 1},
-            )
-            self.assertEqual(connection.commits, 1)
-
-    def test_reloading_a_batch_replaces_previous_rows(self):
-        with tempfile.TemporaryDirectory() as directory:
-            batch_directory = Path(directory)
-            for source_name in ("Customer", "Account", "BatchDate"):
-                write_delimited_source(batch_directory, source_name)
-            write_delimited_source(batch_directory, "Prospect", rows=3)
-            connection = FakeConnection()
-
-            load_customer_data(batch_directory, connection)
-            load_customer_data(batch_directory, connection)
-
-            self.assertEqual(connection.table_counts["STG_PROSPECT"], 3)
-            first_statement = connection.fake_cursor.calls[0][0]
-            self.assertEqual(first_statement, "DELETE FROM STG_CUSTOMER")
-
-    def test_row_count_mismatch_in_table_rolls_back(self):
-        with tempfile.TemporaryDirectory() as directory:
-            batch_directory = Path(directory)
-            for source_name in ("Customer", "Account", "Prospect", "BatchDate"):
-                write_delimited_source(batch_directory, source_name)
-            connection = FakeConnection()
-            connection.fake_cursor.fetchone = lambda: (0,)
-
-            with self.assertRaisesRegex(RuntimeError, "row-count validation failed"):
-                load_customer_data(batch_directory, connection)
-
-            self.assertEqual(connection.commits, 0)
-            self.assertEqual(connection.rollbacks, 1)
-
-    def test_missing_file_is_reported_before_loading(self):
-        with tempfile.TemporaryDirectory() as directory:
-            batch_directory = Path(directory)
-            write_delimited_source(batch_directory, "Customer")
-            connection = FakeConnection()
-
-            with self.assertRaisesRegex(FileNotFoundError, "Account.txt"):
-                load_customer_data(batch_directory, connection)
-
-            self.assertEqual(connection.fake_cursor.calls, [])
-
-    def test_malformed_file_rolls_back_the_whole_batch(self):
-        with tempfile.TemporaryDirectory() as directory:
-            batch_directory = Path(directory)
-            for source_name in ("Customer", "Prospect", "BatchDate"):
-                write_delimited_source(batch_directory, source_name)
-            (batch_directory / "Account.txt").write_text("I|1\n", encoding="utf-8")
-            connection = FakeConnection()
-
-            with self.assertRaisesRegex(ValueError, "Account.txt:1"):
-                load_customer_data(batch_directory, connection)
-
-            self.assertEqual(connection.commits, 0)
-            self.assertEqual(connection.rollbacks, 1)
 
 
 if __name__ == "__main__":

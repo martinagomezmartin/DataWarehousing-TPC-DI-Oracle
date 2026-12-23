@@ -1,0 +1,2 @@
+scale_factor,rows_batch1,rows_batch2,rows_batch3,seconds_historical,seconds_incremental1,seconds_incremental2,T_H,T_I1,T_I2,TPC_DI_RPS
+3,4539962,19900,19855,50.6,5.1,5.0,89722.57,11.06,11.03,994
