@@ -1,4 +1,6 @@
 #TPC-DI
+# Local passwords (one file for Docker and Python)
+.env
 Tools/
 data/
 

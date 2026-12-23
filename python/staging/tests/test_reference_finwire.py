@@ -1,50 +1,20 @@
+"""Parsing and loading tests for the reference files and the FINWIRE files."""
+
 import tempfile
 import unittest
 from pathlib import Path
 
-from python.staging.finwire.load_finwire import load_finwire
+from python.staging.finwire.load_finwire import (
+    FINWIRE_TABLES,
+    load_finwire,
+    load_finwire_directory,
+)
 from python.staging.finwire.parse_finwire import (
     FINWIRE_LAYOUTS,
     parse_finwire_record,
 )
-from python.staging.reference.load_reference import (
-    REFERENCE_TABLES,
-    load_reference_file,
-    load_reference_data,
-    parse_reference_file,
-)
-
-
-class FakeCursor:
-    def __init__(self):
-        self.calls = []
-        self.closed = False
-
-    def executemany(self, statement, records):
-        self.calls.append((statement, list(records)))
-
-    def close(self):
-        self.closed = True
-
-
-class FakeConnection:
-    def __init__(self):
-        self.fake_cursor = FakeCursor()
-        self.commits = 0
-        self.rollbacks = 0
-        self.closed = False
-
-    def cursor(self):
-        return self.fake_cursor
-
-    def commit(self):
-        self.commits += 1
-
-    def rollback(self):
-        self.rollbacks += 1
-
-    def close(self):
-        self.closed = True
+from python.staging.load_delimited import parse_delimited_file
+from python.staging.tests.fakes import FakeConnection
 
 
 def make_finwire_record(record_type, company_width=None):
@@ -71,48 +41,15 @@ class ReferenceParsingTests(unittest.TestCase):
             path.write_text("AA|  Miscellaneous |FN\n", encoding="utf-8")
 
             self.assertEqual(
-                list(parse_reference_file(path, expected_fields=3)),
+                list(parse_delimited_file(path, "|", expected_fields=3)),
                 [("AA", "  Miscellaneous ", "FN")],
             )
 
             path.write_text("AA||FN\n", encoding="utf-8")
             self.assertEqual(
-                list(parse_reference_file(path, expected_fields=3)),
+                list(parse_delimited_file(path, "|", expected_fields=3)),
                 [("AA", None, "FN")],
             )
-
-    def test_reference_loader_inserts_only_source_columns(self):
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "TradeType.txt"
-            path.write_text("TMB|Market Buy|0|1\n", encoding="utf-8")
-            connection = FakeConnection()
-
-            self.assertEqual(load_reference_file(path, "TradeType", connection), 1)
-
-            statement, rows = connection.fake_cursor.calls[0]
-            self.assertNotIn("CDC_FLAG", statement)
-            self.assertNotIn("CDC_DSN", statement)
-            self.assertEqual(rows, [("TMB", "Market Buy", "0", "1")])
-            self.assertEqual(connection.commits, 1)
-            self.assertEqual(connection.rollbacks, 0)
-            self.assertFalse(connection.closed)
-
-    def test_batch_loader_loads_all_reference_sources_in_one_transaction(self):
-        with tempfile.TemporaryDirectory() as directory:
-            batch_directory = Path(directory)
-            for name, (_, columns) in REFERENCE_TABLES.items():
-                fields = ["x"] * len(columns)
-                (batch_directory / f"{name}.txt").write_text(
-                    "|".join(fields) + "\n", encoding="utf-8"
-                )
-            connection = FakeConnection()
-
-            counts = load_reference_data(batch_directory, connection)
-
-            self.assertEqual(counts, {name: 1 for name in REFERENCE_TABLES})
-            self.assertEqual(len(connection.fake_cursor.calls), 6)
-            self.assertEqual(connection.commits, 1)
-            self.assertEqual(connection.rollbacks, 0)
 
 
 class FinwireParsingTests(unittest.TestCase):
@@ -165,13 +102,13 @@ class FinwireParsingTests(unittest.TestCase):
             counts = load_finwire(path, connection=connection, batch_size=1)
 
             self.assertEqual(counts, {"CMP": 1, "SEC": 0, "FIN": 0})
-            self.assertEqual(len(connection.fake_cursor.calls), 2)
-            self.assertIn("STG_FINWIRE_RAW", connection.fake_cursor.calls[0][0])
-            self.assertIn("STG_FINWIRE_CMP", connection.fake_cursor.calls[1][0])
-            self.assertNotIn("CDC_FLAG", connection.fake_cursor.calls[0][0])
-            self.assertNotIn("CDC_DSN", connection.fake_cursor.calls[0][0])
-            self.assertNotIn("CDC_FLAG", connection.fake_cursor.calls[1][0])
-            self.assertNotIn("CDC_DSN", connection.fake_cursor.calls[1][0])
+            statements = [statement for statement, _ in connection.inserted]
+            self.assertEqual(len(statements), 2)
+            self.assertIn("STG_FINWIRE_RAW", statements[0])
+            self.assertIn("STG_FINWIRE_CMP", statements[1])
+            for statement in statements:
+                self.assertNotIn("CDC_FLAG", statement)
+                self.assertNotIn("CDC_DSN", statement)
             self.assertEqual(connection.commits, 1)
             self.assertEqual(connection.rollbacks, 0)
 
@@ -186,6 +123,28 @@ class FinwireParsingTests(unittest.TestCase):
 
             self.assertEqual(connection.commits, 0)
             self.assertEqual(connection.rollbacks, 1)
+
+    def test_directory_load_empties_the_tables_first(self):
+        with tempfile.TemporaryDirectory() as directory:
+            batch_directory = Path(directory)
+            for name in ("FINWIRE2020Q2", "FINWIRE2020Q1"):
+                (batch_directory / name).write_text(
+                    make_finwire_record("CMP") + "\n", encoding="utf-8"
+                )
+            (batch_directory / "FINWIRE2020Q1_audit.csv").write_text("x\n")
+            connection = FakeConnection()
+            connection.table_counts["STG_FINWIRE_CMP"] = 5  # a previous run
+
+            counts = load_finwire_directory(batch_directory, connection)
+
+            self.assertEqual(list(counts), ["FINWIRE2020Q1", "FINWIRE2020Q2"])
+            self.assertEqual(
+                connection.statements[:4],
+                [f"TRUNCATE TABLE {table}" for table in FINWIRE_TABLES],
+            )
+            self.assertEqual(connection.table_counts["STG_FINWIRE_CMP"], 2)
+            self.assertEqual(connection.table_counts["STG_FINWIRE_RAW"], 2)
+
 
 
 if __name__ == "__main__":

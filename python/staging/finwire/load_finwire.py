@@ -10,6 +10,9 @@ from python.utils.oracle_connection import get_connection
 
 INSERT_BATCH_SIZE = 1000
 RAW_COLUMNS = ("SOURCE_FILE", "RECORD_TYPE", "RAW_RECORD")
+FINWIRE_TABLES = ("STG_FINWIRE_RAW",) + tuple(
+    f"STG_FINWIRE_{record_type}" for record_type in FINWIRE_LAYOUTS
+)
 
 
 def _insert_sql(table_name, columns):
@@ -92,14 +95,24 @@ def load_finwire(file_path, connection=None, batch_size=INSERT_BATCH_SIZE):
             connection.close()
 
 
-def load_finwire_directory(batch_directory, connection=None):
-    """Load all quarterly FINWIRE files in a batch directory in filename order."""
-    batch_directory = Path(batch_directory)
-    files = sorted(
+def finwire_files(batch_directory):
+    """The quarterly FINWIRE files of a batch directory, in filename order."""
+    return sorted(
         path
-        for path in batch_directory.glob("FINWIRE*")
+        for path in Path(batch_directory).glob("FINWIRE*")
         if path.is_file() and not path.name.endswith("_audit.csv")
     )
+
+
+def load_finwire_directory(batch_directory, connection=None):
+    """Replace the FINWIRE staging tables with all quarterly files of a batch.
+
+    The tables are emptied first, so a rerun does not duplicate rows. The
+    files are then loaded in filename order (year and quarter), each in its
+    own transaction.
+    """
+    batch_directory = Path(batch_directory)
+    files = finwire_files(batch_directory)
     if not files:
         raise FileNotFoundError(f"No FINWIRE quarterly files in {batch_directory}")
 
@@ -107,6 +120,12 @@ def load_finwire_directory(batch_directory, connection=None):
     if owns_connection:
         connection = get_connection()
     try:
+        cursor = connection.cursor()
+        try:
+            for table_name in FINWIRE_TABLES:
+                cursor.execute(f"TRUNCATE TABLE {table_name}")
+        finally:
+            cursor.close()
         return {
             file_path.name: load_finwire(file_path, connection=connection)
             for file_path in files

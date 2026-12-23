@@ -1,0 +1,119 @@
+% Historical Load section, to be included with \input{historical_load}.
+% Packages needed in the preamble:
+%   \usepackage{booktabs, tabularx, array, tikz}
+%   \usetikzlibrary{positioning, arrows.meta}
+
+\section{Historical Load}
+\label{sec:historical-load}
+
+The Historical Load fills the empty data warehouse with the data of Batch1. We
+follow an ELT approach in two steps, both inside the same Oracle schema: the
+source files are first copied unchanged into staging tables, and SQL then
+transforms them into the dimension and fact tables. The phase ends with the
+batch validation query provided by the TPC, which also writes the phase
+completion record used to measure the elapsed time
+(Figure~\ref{fig:historical-flow}).
+
+\begin{figure}[htbp]
+  \centering
+  \begin{tikzpicture}[
+      box/.style={draw, rounded corners, align=center, font=\small,
+                  text width=0.19\linewidth, minimum height=1.9cm},
+      arrow/.style={-{Stealth}, thick}
+    ]
+    \node[box] (files) {\textbf{Source files}\\Batch1: TXT, CSV,\\XML, FINWIRE};
+    \node[box, right=0.55cm of files] (staging)
+      {\textbf{Step 1: Staging}\\Python\\\texttt{STG\_} tables,\\all text};
+    \node[box, right=0.55cm of staging] (warehouse)
+      {\textbf{Step 2: Warehouse}\\SQL\\dimensions\\and facts};
+    \node[box, right=0.55cm of warehouse] (validation)
+      {\textbf{Validation}\\row counts and\\completion record};
+    \draw[arrow] (files) -- (staging);
+    \draw[arrow] (staging) -- (warehouse);
+    \draw[arrow] (warehouse) -- (validation);
+  \end{tikzpicture}
+  \caption{Flow of the Historical Load.}
+  \label{fig:historical-flow}
+\end{figure}
+
+\subsection{Step 1: Staging}
+
+A Python program reads each file of Batch1 and inserts its records into staging
+tables, whose names start with \texttt{STG\_}. Most files have one staging table
+each. The FINWIRE files are the exception: their records are split by type into
+companies (CMP), securities (SEC) and financials (FIN), and the original record
+is also kept.
+
+The data is not transformed at this point. Every column has the type
+\texttt{VARCHAR2}, whitespace is kept, and empty fields are stored as
+\texttt{NULL}. A value in an unexpected format therefore does not stop the
+staging load, and the staging tables can be compared directly with the source
+files. Each table is emptied before it is loaded, and the number of rows sent is
+then compared with the number of rows stored.
+
+All TXT and CSV files share one loader, configured with the table, delimiter and
+columns of each file. \texttt{CustomerMgmt.xml} and the fixed-width FINWIRE files
+have their own parsers.
+
+\subsection{Step 2: Transformation into the warehouse}
+
+A sequence of SQL scripts reads the staging tables and fills the warehouse. The
+scripts perform four tasks:
+
+\begin{itemize}
+  \item \textbf{Type conversion:} text values become numbers and dates.
+  \item \textbf{Surrogate keys:} dimension keys are generated from sequences, and
+        the tables that reference a dimension look up the record valid on the
+        date of the event.
+  \item \textbf{History tracking:} DimBroker, DimCompany, DimSecurity, DimCustomer
+        and DimAccount store \texttt{EffectiveDate}, \texttt{EndDate} and
+        \texttt{IsCurrent}. A change closes the current record and opens a new
+        one.
+  \item \textbf{Alerts:} invalid values, such as an unknown customer tier, are
+        reported in \texttt{DImessages}.
+\end{itemize}
+
+A table can only be loaded after the tables it looks up. These dependencies are
+declared for each script and give the levels in
+Table~\ref{tab:historical-load}: each table depends only on tables of lower
+levels. Tables without a dependency between them can be loaded in parallel.
+
+\begin{table}[htbp]
+  \centering
+  \footnotesize
+  \setlength{\tabcolsep}{4pt}
+  \caption{Load order of the warehouse tables in the Historical Load, with the
+    number of rows at scale factor 3. Dependencies on the reference tables of
+    level 1 are not listed.}
+  \label{tab:historical-load}
+  \begin{tabularx}{\linewidth}{@{}c l
+      >{\raggedright\arraybackslash}X
+      >{\raggedright\arraybackslash}X r@{}}
+    \toprule
+    Level & Table & Source & Depends on & Rows \\
+    \midrule
+    1 & DimDate           & Date.txt             & --                     & 25,933 \\
+      & DimTime           & Time.txt             & --                     & 86,400 \\
+      & Industry          & Industry.txt         & --                     & 102 \\
+      & StatusType        & StatusType.txt       & --                     & 6 \\
+      & TaxRate           & TaxRate.txt          & --                     & 320 \\
+      & TradeType         & TradeType.txt        & --                     & 5 \\
+    \midrule
+    2 & DimBroker         & HR.csv               & --                     & 4,293 \\
+      & DimCompany        & FINWIRE (CMP)        & --                     & 1,500 \\
+      & DimCustomer       & CustomerMgmt.xml, Prospect.csv & --           & 6,440 \\
+    \midrule
+    3 & DimSecurity       & FINWIRE (SEC)        & DimCompany             & 3,147 \\
+      & Financial         & FINWIRE (FIN)        & DimCompany             & 98,576 \\
+      & DimAccount        & CustomerMgmt.xml     & DimBroker, DimCustomer & 16,110 \\
+      & Prospect          & Prospect.csv         & DimCustomer            & 14,982 \\
+    \midrule
+    4 & DimTrade          & Trade.txt, TradeHistory.txt & DimSecurity, DimAccount & 390,978 \\
+      & FactCashBalances  & CashTransaction.txt  & DimAccount             & 330,461 \\
+      & FactWatches       & WatchHistory.txt     & DimCustomer, DimSecurity & 720,710 \\
+      & FactMarketHistory & DailyMarket.txt      & DimSecurity, Financial & 1,282,768 \\
+    \midrule
+    5 & FactHoldings      & HoldingHistory.txt   & DimTrade               & 362,342 \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
