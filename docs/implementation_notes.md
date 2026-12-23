@@ -11,8 +11,8 @@ are complete and validated; batch validation, phase complete records, the
 visibility queries and the Automated Audit run on Oracle, and every audit test
 that concerns Batch1 is OK (164 of 194; the other 30 need Batch2 and Batch3). The Incremental
 Updates (Batch2, Batch3) are written and wired into `main.py`, which now runs
-every phase in one command, but they have not been run on Oracle yet. The
-visibility-query scheduler (Clause 7.3) is not implemented yet.
+every phase in one command, with the visibility queries running beside the
+updates, but they have not been run on Oracle yet.
 
 ---
 
@@ -59,6 +59,7 @@ Initialization drops anything, so a missing file cannot stop the run halfway:
 | Historical Load (timed) | stage Batch1, transformations 00 to 19 | batch validation query + PCR, BatchID 1 |
 | Incremental Update 1 (timed) | stage Batch2, the 8 incremental steps (`incremental_load.py`, batch 2) | batch validation query + PCR, BatchID 2 |
 | Incremental Update 2 (timed) | the same code with Batch3 (Clause 7.2.5.2) | batch validation query + PCR, BatchID 3 |
+| *during both updates* | visibility queries in a separate session (Clause 7.3, `python/validation/visibility.py`) | `Visibility_1` / `Visibility_2` rows |
 | Automated Audit (not timed) | final visibility query 1, load the audit files, audit query (`audit.py`; also alone: `python -m python.validation.audit`) | audit report |
 
 Phase times are the differences between the PCR timestamps in `DImessages`
@@ -332,7 +333,16 @@ section 4, and runs them. `python/validation/audit.py` runs the audit phase.
   all tables were empty before the Historical Load.
 - **Visibility queries** write `Visibility_1` / `Visibility_2` row counts.
   They must run at least every 5 minutes, from a separate session, during
-  the incremental updates (Clause 7.3); they are ready to be scheduled.
+  the incremental updates (Clause 7.3). `VisibilityScheduler`
+  (`python/validation/visibility.py`) does this in a background thread with
+  its own Oracle connection: `main.py` starts it right after the Historical
+  Load's PCR (the start of Incremental Update 1), it runs query 1 then
+  query 2 at once and query 2 every 4 minutes (a margin under the 5-minute
+  limit for the query's own duration), and `main.py` stops it after
+  Incremental Update 2's PCR. When stopped it reports the number of runs
+  and the longest gap, with a warning if a gap exceeded 5 minutes; a failed
+  visibility query fails the run. At SF3 the updates take seconds, so
+  expect one query 1 and one query 2.
 - **Automated Audit** (Clause 7.2.6): a final visibility 1 query, then every
   `*_audit.csv` file (238 files, 1,402 rows: `Generator_audit.csv` and
   `Batch<N>_audit.csv` beside the batch folders, and one per data file

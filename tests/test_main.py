@@ -101,16 +101,30 @@ class RunHistoricalTests(unittest.TestCase):
 class RunBenchmarkTests(unittest.TestCase):
     """The whole run: phase order, batches, --stop-after, early file checks."""
 
-    def run_with_mocks(self, data_directory, stop_after="audit"):
-        calls = []
+    def run_with_mocks(self, data_directory, stop_after="audit", visibility=True,
+                       incremental=None):
+        calls = self.calls = []  # kept on self: readable after a failing run
+
+        class FakeScheduler:
+            def start(self):
+                calls.append("visibility start")
+
+            def stop(self, raise_error=True):
+                calls.append("visibility stop" if raise_error else "visibility stop (failing)")
+
+        def run_incremental_load(batch_id, directory, connection):
+            calls.append(("incremental", batch_id))
+            if incremental:
+                incremental(batch_id)
+
         patches = (
+            mock.patch.object(main, "VisibilityScheduler", FakeScheduler),
             mock.patch.object(main, "initialize", lambda c: calls.append("init")),
             mock.patch.object(main, "stage_batch",
                               lambda d, c: calls.append(("stage", Path(d).name))),
             mock.patch.object(main, "run_historical_load",
                               lambda c, workers: calls.append("historical")),
-            mock.patch.object(main, "run_incremental_load",
-                              lambda b, d, c: calls.append(("incremental", b))),
+            mock.patch.object(main, "run_incremental_load", run_incremental_load),
             mock.patch.object(main, "run_batch_validation",
                               lambda c: calls.append("validate")),
             mock.patch.object(main, "run_automated_audit",
@@ -120,7 +134,8 @@ class RunBenchmarkTests(unittest.TestCase):
             for patch in patches:
                 stack.enter_context(patch)
             stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
-            main.run_benchmark(data_directory, FakeConnection(), stop_after=stop_after)
+            main.run_benchmark(data_directory, FakeConnection(), stop_after=stop_after,
+                               visibility=visibility)
         return calls
 
     def make_staging_area(self, directory):
@@ -144,10 +159,35 @@ class RunBenchmarkTests(unittest.TestCase):
         self.assertEqual(calls, [
             "init", "validate",                                         # PCR 0
             ("stage", "Batch1"), "historical", "validate",              # PCR 1
+            "visibility start",                     # with Incremental Update 1
             ("stage", "Batch2"), ("incremental", 2), "validate",        # PCR 2
             ("stage", "Batch3"), ("incremental", 3), "validate",        # PCR 3
+            "visibility stop",                      # after Incremental Update 2
             "audit",
         ])
+
+    def test_no_visibility_queries_without_incremental_updates_or_when_disabled(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = self.make_staging_area(directory)
+
+            historical = self.run_with_mocks(root, "historical")
+            disabled = self.run_with_mocks(root, visibility=False)
+
+        self.assertNotIn("visibility start", historical)
+        self.assertNotIn("visibility start", disabled)
+        self.assertIn(("incremental", 3), disabled)
+
+    def test_a_failing_update_stops_the_visibility_queries_and_keeps_its_error(self):
+        def fail(batch_id):
+            if batch_id == 3:
+                raise RuntimeError("ORA-01722: invalid number")
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = self.make_staging_area(directory)
+            with self.assertRaisesRegex(RuntimeError, "ORA-01722"):
+                self.run_with_mocks(root, incremental=fail)
+
+        self.assertEqual(self.calls[-2:], [("incremental", 3), "visibility stop (failing)"])
 
     def test_stop_after_ends_the_run_early(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -158,7 +198,9 @@ class RunBenchmarkTests(unittest.TestCase):
 
         self.assertEqual(historical[-1], "validate")
         self.assertNotIn(("stage", "Batch2"), historical)
-        self.assertEqual(first_update[-3:], [("stage", "Batch2"), ("incremental", 2), "validate"])
+        self.assertEqual(first_update[-4:], [
+            ("stage", "Batch2"), ("incremental", 2), "validate", "visibility stop",
+        ])
         self.assertNotIn(("stage", "Batch3"), first_update)
 
     def test_a_missing_incremental_file_stops_the_run_before_initialization(self):

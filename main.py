@@ -5,6 +5,7 @@
     python3 main.py --skip-init              # keep the existing tables (development only)
     python3 main.py --data-dir PATH          # Staging Area with Batch1, Batch2, Batch3
     python3 main.py --workers 2              # historical steps in parallel
+    python3 main.py --no-visibility          # no visibility queries (development only)
 
 Phases (Clause 7.2), run without interruption (Clause 7.2.2.2). Each of the
 first four ends with the batch validation query (Appendix B), which writes
@@ -18,14 +19,14 @@ differences between PCR timestamps (Clause 7.5):
   3. Incremental Update 1 (BatchID 2): stage Batch2, run the incremental
      transformations (python/warehouse/incremental_load.py), then validate.
   4. Incremental Update 2 (BatchID 3): the same code with Batch3.
+     From the start of Incremental Update 1 to the end of Incremental
+     Update 2, the visibility queries run in a separate session at most
+     every 5 minutes (Clause 7.3, python/validation/visibility.py).
   5. Automated Audit, not timed: final visibility query 1, load the audit
      files, run the audit query (python/validation/audit.py).
 
 Every batch's files are checked before Initialization drops anything, so a
 missing file cannot stop the run halfway.
-
-Not implemented yet: the visibility queries every 5 minutes during the
-Incremental Updates (Clause 7.3).
 """
 
 import argparse
@@ -36,6 +37,7 @@ from python.staging.main import missing_files, stage_batch
 from python.utils.oracle_connection import get_connection
 from python.validation.audit import print_report, run_automated_audit
 from python.validation.tpc_queries import run_batch_validation
+from python.validation.visibility import VisibilityScheduler
 from python.warehouse.historical_load import run_historical_load, run_sql_file
 from python.warehouse.incremental_load import run_incremental_load
 
@@ -156,22 +158,41 @@ def run_audit(data_directory, connection):
     return rows
 
 
+def run_updates(data_directory, connection, batch_ids, visibility=True):
+    """The Incremental Updates, with the visibility queries running beside them.
+
+    The scheduler starts with Incremental Update 1 and stops after the last
+    update's PCR. If an update fails, the scheduler is stopped without
+    hiding that error.
+    """
+    scheduler = VisibilityScheduler() if visibility else None
+    if scheduler is not None:
+        scheduler.start()
+    try:
+        for batch_id in batch_ids:
+            run_incremental(data_directory, connection, batch_id)
+    except BaseException:
+        if scheduler is not None:
+            scheduler.stop(raise_error=False)
+        raise
+    if scheduler is not None:
+        scheduler.stop()
+
+
 def run_benchmark(data_directory, connection, initialize_tables=True, workers=1,
-                  stop_after="audit"):
+                  stop_after="audit", visibility=True):
     """Run the phases in order, up to and including stop_after."""
     if stop_after not in PHASES:
         raise ValueError(f"stop_after must be one of {', '.join(PHASES)}")
-    last = PHASES.index(stop_after)
-    batches = [1] + [INCREMENTAL_BATCHES[p] for p in PHASES[1:last + 1]
-                     if p in INCREMENTAL_BATCHES]
-    check_batches(data_directory, batches)
+    phases = PHASES[:PHASES.index(stop_after) + 1]
+    updates = [INCREMENTAL_BATCHES[p] for p in phases if p in INCREMENTAL_BATCHES]
+    check_batches(data_directory, [1] + updates)
 
     run_historical(data_directory, connection, initialize_tables, workers)
-    for phase in PHASES[1:last + 1]:
-        if phase in INCREMENTAL_BATCHES:
-            run_incremental(data_directory, connection, INCREMENTAL_BATCHES[phase])
-        else:
-            return run_audit(data_directory, connection)
+    if updates:
+        run_updates(data_directory, connection, updates, visibility)
+    if "audit" in phases:
+        return run_audit(data_directory, connection)
     return None
 
 
@@ -194,12 +215,17 @@ def main():
         "--stop-after", choices=PHASES, default="audit",
         help="last phase to run (default: audit, the whole benchmark)",
     )
+    parser.add_argument(
+        "--no-visibility", action="store_true",
+        help="do not run the visibility queries during the Incremental Updates "
+             "(development only: a benchmark run needs them, Clause 7.3)",
+    )
     args = parser.parse_args()
 
     connection = get_connection()
     try:
         run_benchmark(args.data_dir, connection, not args.skip_init, args.workers,
-                      args.stop_after)
+                      args.stop_after, visibility=not args.no_visibility)
     finally:
         connection.close()
 
