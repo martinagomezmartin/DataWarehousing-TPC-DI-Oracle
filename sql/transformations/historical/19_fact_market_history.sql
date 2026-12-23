@@ -1,22 +1,5 @@
 -- FactMarketHistory (Clause 4.5.11): one row per DailyMarket.txt record.
---   * SK_SecurityID, SK_CompanyID and the dividend: the DimSecurity record
---     valid on DM_DATE;
---   * FiftyTwoWeekHigh / Low: the highest DM_HIGH / lowest DM_LOW of the
---     symbol from DM_DATE back to, but not including, the same date one year
---     earlier; SK_FiftyTwoWeekHighDate / LowDate: the earliest date in that
---     range with that value. Computed per Symbol, not per SK_SecurityID,
---     because the security may get new surrogate keys during the year;
---   * PERatio: DM_CLOSE / sum of the company's EPS (Financial.FI_BASIC_EPS)
---     over the 4 quarters before the quarter of DM_DATE, NULL (with an Alert)
---     if there are no earnings. Quarters are matched on the company's
---     CompanyID, since the company may get new surrogate keys too;
---   * Yield: dividend / DM_CLOSE * 100.
--- DimSecurity and Financial must be loaded first.
---
--- The one-year window: DateKey is the date as the number YYYYMMDD, which
--- sorts like the date. The same date one year earlier is DateKey - 10000, so
--- "back to but not including it" is the window of DateKey values
--- [DateKey - 9999, DateKey]. Invalid numbers such as 20131299 match no row.
+
 
 INSERT INTO FactMarketHistory (
     SK_SecurityID, SK_CompanyID, SK_DateID, PERatio, Yield,

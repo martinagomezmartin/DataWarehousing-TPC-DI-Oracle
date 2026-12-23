@@ -21,7 +21,7 @@ class FakeCursor:
         self.last_count = None
         self.closed = False
 
-    def execute(self, statement):
+    def execute(self, statement, parameters=None):
         if self.fail_on and self.fail_on in statement:
             raise RuntimeError("ORA-00942: table or view does not exist")
         self.statements.append(statement)
@@ -58,7 +58,8 @@ class FakeConnection:
 
 def write_steps(directory):
     """One small SQL file per step: two statements and a comment."""
-    for file_name, _ in HISTORICAL_STEPS:
+    for step in HISTORICAL_STEPS:
+        file_name = step.file_name
         (directory / file_name).write_text(
             f"-- {file_name}; a comment with a semicolon\n"
             f"INSERT INTO T VALUES ('{file_name}');\n"
@@ -99,9 +100,9 @@ class SplitSqlStatementsTests(unittest.TestCase):
 
 class RepositorySqlFilesTests(unittest.TestCase):
     def test_every_step_file_exists_and_contains_statements(self):
-        for file_name, _ in HISTORICAL_STEPS:
-            with self.subTest(file_name=file_name):
-                path = SQL_DIRECTORY / file_name
+        for step in HISTORICAL_STEPS:
+            with self.subTest(file_name=step.file_name):
+                path = SQL_DIRECTORY / step.file_name
                 self.assertTrue(path.is_file())
                 statements = split_sql_statements(path.read_text(encoding="utf-8"))
                 self.assertGreater(len(statements), 0)
@@ -109,12 +110,12 @@ class RepositorySqlFilesTests(unittest.TestCase):
                     self.assertFalse(statement.endswith(";"))
 
     def test_each_table_step_inserts_into_its_table(self):
-        for file_name, table_name in HISTORICAL_STEPS:
-            if table_name is None:
+        for step in HISTORICAL_STEPS:
+            if step.table is None:
                 continue
-            with self.subTest(file_name=file_name):
-                text = (SQL_DIRECTORY / file_name).read_text(encoding="utf-8")
-                self.assertIn(f"INSERT INTO {table_name} (", text)
+            with self.subTest(file_name=step.file_name):
+                text = (SQL_DIRECTORY / step.file_name).read_text(encoding="utf-8")
+                self.assertIn(f"INSERT INTO {step.table} (", text)
 
 
 class RunHistoricalLoadTests(unittest.TestCase):
@@ -132,13 +133,13 @@ class RunHistoricalLoadTests(unittest.TestCase):
                 re.search(r"'(.+)'", s).group(1)
                 for s in statements if s.startswith("INSERT")
             ]
-            self.assertEqual(inserted, [file_name for file_name, _ in HISTORICAL_STEPS])
+            self.assertEqual(inserted, [step.file_name for step in HISTORICAL_STEPS])
             self.assertIn("DELETE FROM T WHERE X = 'a;b'", statements)
             self.assertEqual(connection.commits, len(HISTORICAL_STEPS))
             self.assertEqual(connection.rollbacks, 0)
             self.assertFalse(connection.closed)
 
-            tables = [table for _, table in HISTORICAL_STEPS if table is not None]
+            tables = [step.table for step in HISTORICAL_STEPS if step.table is not None]
             self.assertEqual(list(results), tables)
             self.assertEqual(results["DimTrade"][0], len("DimTrade"))
 
@@ -154,7 +155,7 @@ class RunHistoricalLoadTests(unittest.TestCase):
                 run_historical_load(connection, sql_directory)
 
             self.assertEqual(connection.rollbacks, 1)
-            committed_steps = [file_name for file_name, _ in HISTORICAL_STEPS].index(
+            committed_steps = [step.file_name for step in HISTORICAL_STEPS].index(
                 "11_dim_customer.sql"
             )
             self.assertEqual(connection.commits, committed_steps)

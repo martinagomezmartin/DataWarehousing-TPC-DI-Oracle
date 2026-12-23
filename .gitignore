@@ -16,4 +16,5 @@ __pycache__/
 #Others
 oracle-docker/
 Images/
+.env
 
