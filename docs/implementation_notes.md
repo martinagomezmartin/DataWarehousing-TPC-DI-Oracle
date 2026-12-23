@@ -146,8 +146,14 @@ insert code, and no single entry point.
   files. The batch number is read from the folder name (`BatchN`).
 - `load_finwire.py` now truncates its four tables before loading, so a
   rerun does not duplicate rows.
-- `sql/staging/drop_staging.sql` drops the 22 staging tables (replacing two
-  partial drop scripts).
+- `sql/staging/drop_staging_all.sql` drops the 22 staging tables and
+  `STG_AUDIT` (replacing two partial drop scripts).
+- `sql/create_all.sql` runs the same drop and create scripts as `main.py`
+  (`DROP_SCRIPTS`, `CREATE_SCRIPTS`) from SQL*Plus or SQLcl, for a manual
+  reset. `SET SQLBLANKLINES ON` keeps a blank line from ending a statement.
+- `STG_AUDIT` (`01_create_staging_audit.sql`) is created and dropped with
+  the other staging tables but not filled: the audit files are loaded
+  straight into `"AUDIT"` (see the Automated Audit below).
 - `sql/staging/01_create_staging.sql` creates the 22 staging tables in one
   file (replacing three create scripts and an empty constraints script),
   grouped by source, with a header table showing which batches deliver
@@ -326,6 +332,12 @@ section 4, and runs them. `python/validation/audit.py` runs the audit phase.
   `Batch<N>_audit.csv` beside the batch folders, and one per data file
   inside them) is loaded into `"AUDIT"` without its header row, then the
   audit query runs and the report lists each test with `OK` or the failure.
+  The files are read and loaded by `python/validation/load_audit.py`: it
+  reads the header-only first row case-insensitively and with or without a
+  BOM, requires the rows of all three batches (an audit of an incomplete
+  run is refused), and refuses to load into a non-empty `"AUDIT"`
+  (Initialization recreates it empty). `audit.py` commits the load before
+  running the audit query, and rolls it back if it fails.
 - `00_reset.sql` now deletes every Batch1 message, so that a rerun of the
   Historical Load does not leave a second set of validation rows (the audit
   expects exactly 24 per batch).

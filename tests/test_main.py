@@ -36,7 +36,7 @@ class InitializeTests(unittest.TestCase):
 
         created = tables("CREATE TABLE", main.CREATE_SCRIPTS)
         dropped = tables("DROP TABLE IF EXISTS", main.DROP_SCRIPTS)
-        self.assertEqual(len(created), 22)
+        self.assertEqual(len(created), 23)  # 22 source tables + STG_AUDIT
         self.assertEqual(created, dropped)
 
     def test_support_tables_are_created_and_dropped(self):

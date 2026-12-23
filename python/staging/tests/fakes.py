@@ -35,12 +35,18 @@ class FakeCursor:
         rows = list(rows)
         self.connection.statements.append(statement)
         self.connection.inserted.append((statement, rows))
-        table = re.match(r'INSERT INTO ("?\w+"?)', statement).group(1)
+        table = re.match(r'\s*INSERT INTO ("?\w+"?)', statement).group(1)
         counts = self.connection.table_counts
         counts[table] = counts.get(table, 0) + len(rows)
 
     def fetchone(self):
         return (self.last_count,)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc_info):
+        self.close()
 
     def close(self):
         self.closed = True
@@ -52,6 +58,7 @@ class FakeConnection:
         self.inserted = []
         self.table_counts = {}
         self.problem_counts = {}
+        self.autocommit = False
         self.commits = 0
         self.rollbacks = 0
         self.closed = False

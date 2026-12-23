@@ -30,11 +30,12 @@ from python.warehouse.historical_load import run_historical_load, run_sql_file
 ROOT = Path(__file__).resolve().parent
 
 DROP_SCRIPTS = (
-    ROOT / "sql/staging/drop_staging.sql",
+    ROOT / "sql/staging/drop_staging_all.sql",  # every STG_ table, STG_AUDIT included
     ROOT / "sql/warehouse/drop_warehouse.sql",
 )
 CREATE_SCRIPTS = (
     ROOT / "sql/staging/01_create_staging.sql",
+    ROOT / "sql/staging/01_create_staging_audit.sql",
     ROOT / "sql/warehouse/01_create_dimensions.sql",
     ROOT / "sql/warehouse/02_create_facts.sql",
     ROOT / "sql/warehouse/03_create_relationships.sql",

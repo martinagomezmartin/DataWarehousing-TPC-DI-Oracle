@@ -1,12 +1,16 @@
+import contextlib
 import datetime
+import io
 import re
 import tempfile
 import unittest
 from decimal import Decimal
 from pathlib import Path
+from unittest import mock
 
 from python.staging.tests.fakes import FakeConnection
-from python.validation.audit import audit_files, load_audit_table, parse_audit_file
+from python.validation import audit
+from python.validation.load_audit import load_audit, read_audit
 from python.validation.tpc_queries import (
     AUDIT_QUERY,
     QUERY_DIRECTORY,
@@ -74,55 +78,125 @@ class OracleModificationTests(unittest.TestCase):
         self.assertTrue(QUERY_DIRECTORY.is_dir())
 
 
-class AuditFileTests(unittest.TestCase):
-    def write(self, path, text):
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text)
+HEADER = "DataSet, BatchID ,Date , Attribute , Value, DValue\n"
 
-    def test_parses_typed_rows_and_skips_the_header(self):
+
+def write(path, text, encoding="utf-8"):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding=encoding)
+
+
+def write_run(root):
+    """A minimal Staging Area with audit files for the three batches."""
+    write(root / "Generator_audit.csv",
+          HEADER + "Generator,1,,ONE_YEAR_IN_MILLISECONDS,,31557600000\n",
+          encoding="utf-8-sig")  # a BOM, as a file saved by Excel would have
+    for batch in (1, 2, 3):
+        write(root / f"Batch{batch}_audit.csv",
+              HEADER + f"Batch,{batch},2017-07-0{6 + batch},FirstDay,,\n")
+        write(root / f"Batch{batch}" / "Prospect_audit.csv",
+              HEADER + f"Prospect,{batch},,P_NEW,18,\n")
+    write(root / "Batch1" / "Prospect.csv", "not an audit file\n")
+
+
+def quietly(function, *args, **kwargs):
+    with contextlib.redirect_stdout(io.StringIO()):
+        return function(*args, **kwargs)
+
+
+class LoadAuditTests(unittest.TestCase):
+    """python/validation/load_audit.py (the audit loader)."""
+
+    def test_reads_every_audit_file_typed_and_without_headers(self):
         with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "Batch1_audit.csv"
-            self.write(
-                path,
-                "DataSet, BatchID ,Date , Attribute , Value, DValue\n"
-                "Batch,1,1950-01-01,FirstDay,,\n"
-                "Generator,1,,ONE_YEAR_IN_MILLISECONDS,,31557600000\n"
-                "DimBroker,1,,HR_BROKERS,4293,\n",
-            )
-            self.assertEqual(parse_audit_file(path), [
-                ("Batch", 1, datetime.date(1950, 1, 1), "FirstDay", None, None),
-                ("Generator", 1, None, "ONE_YEAR_IN_MILLISECONDS", None, Decimal("31557600000")),
-                ("DimBroker", 1, None, "HR_BROKERS", 4293, None),
-            ])
+            write_run(Path(directory))
+
+            rows = quietly(read_audit, directory)
+
+        self.assertEqual(len(rows), 7)
+        self.assertIn(
+            ("Generator", 1, None, "ONE_YEAR_IN_MILLISECONDS", None, Decimal("31557600000")),
+            rows,
+        )
+        self.assertIn(("Batch", 2, datetime.datetime(2017, 7, 8), "FirstDay", None, None), rows)
+        self.assertIn(("Prospect", 3, None, "P_NEW", 18, None), rows)
+
+    def test_a_run_without_all_three_batches_is_rejected(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            write_run(root)
+            for path in root.rglob("*_audit.csv"):
+                if "Batch3" in path.as_posix():
+                    path.unlink()
+            with self.assertRaisesRegex(ValueError, "all three batches"):
+                quietly(read_audit, root)
 
     def test_wrong_header_is_rejected(self):
         with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "x_audit.csv"
-            self.write(path, "a,b\n1,2\n")
+            write(Path(directory) / "x_audit.csv", "a,b\n1,2\n")
             with self.assertRaisesRegex(ValueError, "header"):
-                parse_audit_file(path)
-
-    def test_finds_files_beside_and_inside_the_batches_and_loads_them(self):
-        header = "DataSet,BatchID,Date,Attribute,Value,DValue\n"
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            self.write(root / "Generator_audit.csv", header + "Generator,1,,SF,,3.0\n")
-            self.write(root / "Batch1_audit.csv", header + "Batch,1,1950-01-01,FirstDay,,\n")
-            self.write(root / "Batch1" / "Prospect_audit.csv", header + "Prospect,1,,P_NEW,5,\n")
-            self.write(root / "Batch1" / "Prospect.csv", "not an audit file\n")
-
-            self.assertEqual(
-                [path.relative_to(root).as_posix() for path in audit_files(root)],
-                ["Batch1_audit.csv", "Generator_audit.csv", "Batch1/Prospect_audit.csv"],
-            )
-            connection = FakeConnection()
-            self.assertEqual(load_audit_table(connection, root), 3)
-            self.assertIn('TRUNCATE TABLE "AUDIT"', connection.statements)
+                quietly(read_audit, directory)
 
     def test_no_audit_files(self):
         with tempfile.TemporaryDirectory() as directory:
             with self.assertRaises(FileNotFoundError):
-                load_audit_table(FakeConnection(), directory)
+                read_audit(directory)
+
+    def test_loads_into_an_empty_audit_table_without_committing(self):
+        with tempfile.TemporaryDirectory() as directory:
+            write_run(Path(directory))
+            connection = FakeConnection()
+
+            rows = quietly(load_audit, directory, connection)
+
+        self.assertEqual(connection.table_counts['"AUDIT"'], len(rows))
+        self.assertEqual(connection.commits, 0)
+
+    def test_a_non_empty_audit_table_is_not_loaded(self):
+        with tempfile.TemporaryDirectory() as directory:
+            write_run(Path(directory))
+            connection = FakeConnection()
+            connection.table_counts['"AUDIT"'] = 5
+
+            with self.assertRaisesRegex(RuntimeError, "already contains data"):
+                quietly(load_audit, directory, connection)
+
+        self.assertEqual(connection.inserted, [])
+
+
+class AutomatedAuditPhaseTests(unittest.TestCase):
+    """python/validation/audit.py: visibility 1, load, commit, audit query."""
+
+    def run_phase(self, connection, directory):
+        calls = []
+        with mock.patch.object(audit, "run_visibility_query",
+                               lambda c, n: calls.append(f"visibility {n}")), \
+             mock.patch.object(audit, "run_audit_query",
+                               lambda c: calls.append(("audit", c.commits)) or [("t", None, "OK", "d")]):
+            rows = quietly(audit.run_automated_audit, connection, directory)
+        return calls, rows
+
+    def test_phase_order_and_the_load_is_committed_before_the_query(self):
+        with tempfile.TemporaryDirectory() as directory:
+            write_run(Path(directory))
+            connection = FakeConnection()
+
+            calls, rows = self.run_phase(connection, directory)
+
+        self.assertEqual(calls, ["visibility 1", ("audit", 1)])
+        self.assertEqual(connection.table_counts['"AUDIT"'], 7)
+        self.assertEqual(rows, [("t", None, "OK", "d")])
+
+    def test_a_failed_load_is_rolled_back_and_the_query_not_run(self):
+        with tempfile.TemporaryDirectory() as directory:
+            write_run(Path(directory))
+            connection = FakeConnection()
+            connection.table_counts['"AUDIT"'] = 5
+
+            with self.assertRaises(RuntimeError):
+                self.run_phase(connection, directory)
+
+        self.assertEqual(connection.rollbacks, 1)
 
 
 if __name__ == "__main__":
