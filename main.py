@@ -1,33 +1,4 @@
-"""Run the TPC-DI benchmark with one command, from the repository root.
-
-    python3 main.py                          # every phase, from Initialization to the audit
-    python3 main.py --stop-after historical  # Initialization and Historical Load only
-    python3 main.py --skip-init              # keep the existing tables (development only)
-    python3 main.py --data-dir PATH          # Staging Area with Batch1, Batch2, Batch3
-    python3 main.py --workers 2              # historical steps in parallel
-    python3 main.py --no-visibility          # no visibility queries (development only)
-
-Phases (Clause 7.2), run without interruption (Clause 7.2.2.2). Each of the
-first four ends with the batch validation query (Appendix B), which writes
-the phase complete record (PCR) to DImessages; phase times are the
-differences between PCR timestamps (Clause 7.5):
-  1. Initialization, not timed: drop and recreate the staging and warehouse
-     tables. It must not read the source files (Clause 7.2.3.4). Its
-     validation messages have BatchID 0 and show that the tables are empty.
-  2. Historical Load (BatchID 1): stage Batch1, run the historical
-     transformations (python/warehouse/historical_load.py), then validate.
-  3. Incremental Update 1 (BatchID 2): stage Batch2, run the incremental
-     transformations (python/warehouse/incremental_load.py), then validate.
-  4. Incremental Update 2 (BatchID 3): the same code with Batch3.
-     From the start of Incremental Update 1 to the end of Incremental
-     Update 2, the visibility queries run in a separate session at most
-     every 5 minutes (Clause 7.3, python/validation/visibility.py).
-  5. Automated Audit, not timed: final visibility query 1, load the audit
-     files, run the audit query (python/validation/audit.py).
-
-Every batch's files are checked before Initialization drops anything, so a
-missing file cannot stop the run halfway.
-"""
+"""Run the full TPC-DI benchmark"""
 
 import argparse
 import time

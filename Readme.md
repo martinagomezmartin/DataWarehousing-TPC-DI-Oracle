@@ -1,13 +1,13 @@
 # TPC-DI on Oracle
 
 An implementation of the TPC-DI v1.1.0 benchmark (`TPC-DI_v1.1.0.pdf`) on
-Oracle Database Free, at scale factor 3. It is an ELT pipeline in two layers
+Oracle Database Free. It is an ELT pipeline in two layers
 inside one Oracle schema:
 
 1. **Staging** (`python/staging/`): Python reads the generated files and
    inserts them, unchanged, into `STG_*` tables (every column `VARCHAR2`).
 2. **Warehouse** (`sql/transformations/`): set-based SQL does all typing,
-   lookups, history tracking and alerts, into the tables of Clause 3.2.
+   lookups, history tracking and alerts, into the tables of the Data Warehouse
 
 The root `main.py` runs the whole benchmark: Initialization, Historical Load,
 Incremental Update 1, Incremental Update 2 and the automated audit.
@@ -63,10 +63,7 @@ DataWarehousing-TPC-DI-Oracle/
 │   └── validation/                 official TPC queries (tpcdi_*.sql, unchanged)
 │
 ├── tests/test_main.py              tests of the root main.py
-├── docs/                           implementation notes, report sections
 ├── results/benchmark.csv           one line per benchmark run
-├── oracle-docker/                  Oracle container scripts (gitignored)
-└── Tools/                          DIGen data generator (gitignored)
 ```
 
 ## Setup
@@ -79,8 +76,7 @@ Any Oracle 23ai database works: only the connection settings below matter.
 
 ### 2. The `.env` file
 
-Create `.env` at the repository root. The same file serves Docker
-(`oracle-docker/.env` is a link to it) and Python:
+Create `.env` at the repository root.
 
 ```sh
 ORACLE_USER=YOURUSER              
@@ -90,6 +86,7 @@ ORACLE_PORT=PORT
 ```
 
 ### 3. Python environment
+Create and activate the virtual environment
 
 ```sh
 python3 -m venv .venv                # once
@@ -147,7 +144,7 @@ python main.py --no-visibility            # skip the visibility queries (develop
 python main.py --skip-init                # keep the existing tables (development only, slow reset)
 ```
 
-The incremental steps are not idempotent: after a failure, run again from
+The incremental steps are not independent: after a failure, run again from
 Initialization (`python main.py`).
 
 ### The benchmark metric
@@ -161,6 +158,20 @@ python -m python.benchmark.benchmark 3 6                # several scale factors,
 It computes TH, TI1, TI2 and TPC_DI_RPS (Clause 7.6) from the PCR timestamps
 and the row counts in `digen_report.txt`, and appends them to
 `results/benchmark.csv`.
+
+### Performance experiments
+
+```sh
+python -m python.benchmark.experiments                    # 4 configurations x 2 runs
+python -m python.benchmark.experiments --repetitions 3 --configurations baseline no_indexes
+```
+
+It times the Historical Load (staging and each transformation step) with and
+without optimizer statistics and the lookup indexes of
+`04_create_indexes.sql`, taking turns between configurations, and checks that
+every run gives the same row counts. Results: `results/experiments.csv` and
+`results/experiments_summary.csv`. It drops and recreates the tables: run
+`python main.py` afterwards.
 
 ### One part at a time
 
@@ -182,7 +193,7 @@ The unit tests use fake connections: no database or data is needed. Test
 modules must be named (there are no `__init__.py` files):
 
 ```sh
-python -m unittest python.staging.tests.test_load_delimited python.staging.tests.test_staging_main python.staging.tests.test_customer python.staging.tests.test_reference_finwire python.warehouse.tests.test_historical_load python.warehouse.tests.test_incremental_load python.validation.tests.test_validation python.validation.tests.test_visibility python.benchmark.tests.test_benchmark tests.test_main
+python -m unittest python.staging.tests.test_load_delimited python.staging.tests.test_staging_main python.staging.tests.test_customer python.staging.tests.test_reference_finwire python.warehouse.tests.test_historical_load python.warehouse.tests.test_incremental_load python.validation.tests.test_validation python.validation.tests.test_visibility python.benchmark.tests.test_benchmark python.benchmark.tests.test_experiments tests.test_main
 ```
 
 ## Validation and automated audit
