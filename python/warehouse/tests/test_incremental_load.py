@@ -2,7 +2,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from python.warehouse.historical_load import split_sql_statements
 from python.warehouse.incremental_load import (
+    SQL_FOLDER,
     INCREMENTAL_TABLES,
     check_staged_batch,
     incremental_scripts,
@@ -55,6 +57,15 @@ class IncrementalScriptsTests(unittest.TestCase):
     def test_every_script_in_the_folder_has_a_table(self):
         scripts = incremental_scripts()
         self.assertEqual([s.name for s in scripts], sorted(INCREMENTAL_TABLES))
+
+    def test_prospect_counts_are_written_before_the_merge(self):
+        # After the MERGE every AgencyID of the file is in Prospect with its
+        # new values, so "Inserted rows" and "Updated rows" would both be 0.
+        statements = split_sql_statements(
+            (SQL_FOLDER / "04_prospect.sql").read_text(encoding="utf-8")
+        )
+        kinds = [" ".join(s.split()[:3:2]) for s in statements]
+        self.assertEqual(kinds, ["INSERT DImessages", "MERGE Prospect"])
 
     def test_script_without_table_is_rejected(self):
         folder = Path(tempfile.mkdtemp())
