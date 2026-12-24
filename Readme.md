@@ -1,243 +1,267 @@
 # TPC-DI on Oracle
 
-An implementation of the TPC-DI v1.1.0 benchmark (`TPC-DI_v1.1.0.pdf`) on
-Oracle Database Free. It is an ELT pipeline in two layers
-inside one Oracle schema:
+An implementation of the TPC-DI v1.1.0 benchmark (`TPC-DI_v1.1.0.pdf`) on Oracle
+Database Free. Project for the course INFO-H419 Data Warehouses, Université Libre
+de Bruxelles.
 
-1. **Staging** (`python/staging/`): Python reads the generated files and
-   inserts them, unchanged, into `STG_*` tables (every column `VARCHAR2`).
-2. **Warehouse** (`sql/transformations/`): set-based SQL does all typing,
-   lookups, history tracking and alerts, into the tables of the Data Warehouse
+**Authors:** Thierno Diallo, Martina Gómez Martín, Amine Bâaj, Imad Sharof
 
-The root `main.py` runs the whole benchmark: Initialization, Historical Load,
+The pipeline has two layers inside one Oracle schema:
+
+1. **Staging** (`python/staging/`): Python reads the source files and inserts them,
+   unchanged, into `STG_*` tables. Every column is a `VARCHAR2`.
+2. **Warehouse** (`sql/transformations/`): SQL scripts do all the type conversions,
+   key lookups, history tracking and alerts, and fill the warehouse tables.
+
+The program `main.py` runs the whole benchmark: Initialization, Historical Load,
 Incremental Update 1, Incremental Update 2 and the automated audit.
-Design decisions, changes and deviations from the specification are recorded
-in `docs/implementation_notes.md`.
+
+## Quick start
+
+After the setup below, these two commands run the benchmark at scale factor 3 and
+draw the charts:
+
+```sh
+python -m python.benchmark.benchmark 3
+python -m python.benchmark.plot_benchmark
+```
+
+The run takes about one minute on an Apple M4 with 16 GB of memory. The end of the
+output must show `Audit: 258 OK, 0 not OK, 258 tests`.
+
+## Requirements
+
+- Docker
+- Python 3
+- Java 8, only to generate the data
+- Disk space for scale factor 30: about 3 GB for the source files and 17 GB for
+  Oracle (data, undo and temporary files)
+
+## Setup
+
+All commands run from the root of the repository, unless stated otherwise.
+
+### 1. Oracle Database
+
+Start Oracle Database Free with Docker:
+
+```sh
+docker run -d --name oracle-tpcdi -p 1521:1521 -e ORACLE_PASSWORD=YOURADMINPASSWORD gvenzl/oracle-free:latest
+```
+
+Wait until this command shows `DATABASE IS READY TO USE!`:
+
+```sh
+docker logs oracle-tpcdi
+```
+
+Open SQL*Plus as administrator:
+
+```sh
+docker exec -it oracle-tpcdi sqlplus / as sysdba
+```
+
+Create the user of the project, then type `exit`:
+
+```sql
+ALTER SESSION SET CONTAINER = FREEPDB1;
+CREATE TABLESPACE tpcdi_data DATAFILE 'tpcdi_data.dbf' SIZE 100M AUTOEXTEND ON NEXT 100M;
+CREATE USER tpcdi IDENTIFIED BY "YOURPASSWORD" DEFAULT TABLESPACE tpcdi_data QUOTA UNLIMITED ON tpcdi_data;
+GRANT DB_DEVELOPER_ROLE TO tpcdi;
+```
+
+The tables do not have to be created by hand: `main.py` creates them.
+
+To stop and restart the database later:
+
+```sh
+docker stop oracle-tpcdi
+docker start oracle-tpcdi
+```
+
+### 2. Python environment
+
+```sh
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
+```
+
+The second command must be repeated in every new terminal. On Windows, use
+`.venv\Scripts\activate` instead.
+
+### 3. Connection settings
+
+Create a file named `.env` at the root of the repository:
+
+```sh
+ORACLE_USER=tpcdi
+ORACLE_PASSWORD=YOURPASSWORD
+ORACLE_DSN=localhost:1521/FREEPDB1
+```
+
+The programs read this file automatically. If the same variables are already set in
+the terminal, those values are used instead.
+
+### 4. Source data
+
+The data is created by DIGen, the generator of the TPC. It is not in this repository.
+Download the TPC-DI tools from the [TPC website](https://www.tpc.org/tpcdi/) and put
+their content in a folder named `Tools/`, so that `Tools/DIGen.jar` exists.
+
+Check that `java -version` shows version 1.8, then generate one folder per scale
+factor:
+
+```sh
+cd Tools
+java -jar DIGen.jar -sf 3 -o "$PWD/../data/sf3"
+java -jar DIGen.jar -sf 6 -o "$PWD/../data/sf6"
+java -jar DIGen.jar -sf 15 -o "$PWD/../data/sf15"
+java -jar DIGen.jar -sf 30 -o "$PWD/../data/sf30"
+cd ..
+```
+
+DIGen does not accept a scale factor below 3. Each folder must contain:
+
+```
+data/sf3/
+├── Batch1/                 Historical Load
+├── Batch2/                 Incremental Update 1
+├── Batch3/                 Incremental Update 2
+├── Batch1_audit.csv, Batch2_audit.csv, Batch3_audit.csv, Generator_audit.csv
+└── digen_report.txt        number of rows, used to compute the metric
+```
+
+**Important:** do not put `Batch1`, `Batch2` and `Batch3` directly in `data/` when
+there are also `data/sfN/` folders. The audit reads every `*_audit.csv` file below the
+data folder, so it would mix several scale factors and fail.
+
+## Running the benchmark
+
+### All scale factors
+
+```sh
+python -m python.benchmark.benchmark 3 6 15 30
+```
+
+For each scale factor, this command runs `main.py`, computes the metric TPC_DI_RPS
+and adds one line to `results/benchmark.csv`. The four scale factors take about 20
+minutes on our computer.
+
+To compute the metric again from the last run, without running the pipeline:
+
+```sh
+python -m python.benchmark.benchmark 3 --only-metrics
+```
+
+### Charts
+
+```sh
+python -m python.benchmark.plot_benchmark
+```
+
+This creates `time.pdf`, `throughput.pdf` and `score.pdf` in `results/`. If a scale
+factor has several lines in the CSV file, the last one is used.
+
+### One run of the pipeline
+
+```sh
+python main.py --data-dir data/sf3
+```
+
+**Warning:** this drops and creates again all the tables of the project.
+
+| Phase | What happens | Ends with |
+|---|---|---|
+| Initialization | drop and create all tables (not timed) | validation query and PCR |
+| Historical Load | stage Batch1, run `sql/transformations/historical` | validation query and PCR |
+| Incremental Update 1 | stage Batch2, run `sql/transformations/incremental` | validation query and PCR |
+| Incremental Update 2 | stage Batch3, run the same scripts | validation query and PCR |
+| Automated audit | load the audit files, run the audit query | audit report |
+
+A PCR (phase complete record) is a row of `DImessages`. The time of a phase is the
+difference between two PCR timestamps. During the Incremental Updates, a separate
+session runs the visibility queries every 4 minutes (Clause 7.3).
+
+Options of `main.py`:
+
+| Option | Effect |
+|---|---|
+| `--data-dir data/sf3` | folder that contains Batch1, Batch2 and Batch3 (default: `data/`) |
+| `--workers 2` | run independent steps of the Historical Load in parallel |
+| `--stop-after historical` | stop after a phase: `historical`, `incremental1`, `incremental2` or `audit` |
+| `--no-visibility` | do not run the visibility queries (development only) |
+| `--skip-init` | keep the existing tables (development only) |
+
+The Incremental Updates cannot be run twice on the same data. After an error, run
+`main.py` again from the beginning.
+
+### One part at a time
+
+The tables must already exist, and the parts must be run in this order:
+
+```sh
+python -m python.staging.main data/sf3/Batch1       # load the staging tables
+python -m python.warehouse.historical_load          # fill the warehouse from Batch1
+python -m python.staging.main data/sf3/Batch2
+python -m python.warehouse.incremental_load 2 --help
+```
+
+## Results
+
+Results on an Apple M4 with 10 cores and 16 GB of memory, with one worker:
+
+| Scale factor | Source rows | Historical Load (s) | Update 1 (s) | Update 2 (s) | TPC_DI_RPS | Audit tests passed |
+|---|---|---|---|---|---|---|
+| 3 | 4,579,717 | 42.0 | 4.5 | 4.1 | 1,091 | 258 / 258 |
+| 6 | 9,523,749 | 90.5 | 9.1 | 8.0 | 1,528 | 250 / 258 |
+| 15 | 24,361,618 | 283.9 | 26.2 | 21.5 | 2,192 | 257 / 258 |
+| 30 | 48,782,058 | 623.7 | 43.8 | 43.3 | 2,958 | 249 / 258 |
+
+The failed audit tests at scale factors 6, 15 and 30 are expected. The report explains
+their causes.
+
+## Tests
+
+The unit tests do not need a database or data:
+
+```sh
+python -m unittest python.staging.tests.test_load_delimited python.staging.tests.test_staging_main python.staging.tests.test_customer python.staging.tests.test_reference_finwire python.warehouse.tests.test_historical_load python.warehouse.tests.test_incremental_load python.validation.tests.test_validation python.validation.tests.test_visibility python.benchmark.tests.test_benchmark tests.test_main
+```
 
 ## Repository structure
 
 ```
-DataWarehousing-TPC-DI-Oracle/
-├── main.py                         whole benchmark: all phases, in order
-├── requirements.txt                oracledb, python-dotenv
-├── .env                            database settings (gitignored, see Setup)
-├── ClauseSummary.md, Tasks.md, TPC-DI_v1.1.0.pdf
-│
-├── data/                           generated data (gitignored)
-│   ├── Batch1/  Batch2/  Batch3/   Historical Load, Incremental Updates 1 and 2
-│   └── digen_report.txt            row counts and scale factor, read by the benchmark
-│
+├── main.py                     runs the whole benchmark
+├── requirements.txt            Python packages
+├── TPC-DI_v1.1.0.pdf           specification
+├── ClauseSummary.md            summary of the specification
 ├── python/
-│   ├── staging/
-│   │   ├── main.py                 stages one batch folder, then checks it
-│   │   ├── sources.py              the 17 TXT/CSV sources: table, delimiter, columns
-│   │   ├── load_delimited.py       one loader for all TXT/CSV files
-│   │   ├── customer/parse_customer_mgmt.py   CustomerMgmt.xml
-│   │   ├── finwire/                FINWIRE parser and loader
-│   │   └── tests/
-│   ├── warehouse/
-│   │   ├── historical_load.py      runs sql/transformations/historical (HISTORICAL_STEPS)
-│   │   ├── incremental_load.py     runs sql/transformations/incremental for batch 2 or 3
-│   │   └── tests/
-│   ├── validation/
-│   │   ├── tpc_queries.py          reads the TPC queries, with the Oracle changes
-│   │   ├── visibility.py           visibility queries during the Incremental Updates
-│   │   ├── load_audit.py           loads the *_audit.csv files into "AUDIT"
-│   │   ├── audit.py                automated audit phase
-│   │   └── tests/
-│   ├── benchmark/
-│   │   ├── benchmark.py            runs main.py, computes TPC_DI_RPS
-│   │   └── tests/
-│   └── utils/
-│       ├── oracle_connection.py    connection from ORACLE_* (or .env)
-│       └── statistics.py           optimizer statistics after each load
-│
+│   ├── staging/                loads the source files into the STG_* tables
+│   ├── warehouse/              runs the historical and incremental SQL scripts
+│   ├── validation/             validation, visibility and audit queries
+│   ├── benchmark/              metric and charts
+│   └── utils/                  Oracle connection and optimizer statistics
 ├── sql/
-│   ├── create_all.sql              same DDL as main.py, for SQL*Plus / SQLcl
-│   ├── staging/                    STG_* tables (create, drop)
-│   ├── warehouse/                  dimensions, facts, keys, indexes,
-│   │                               DImessages and "AUDIT", drop script
+│   ├── create_all.sql          creates all tables from SQL*Plus or SQLcl
+│   ├── staging/                staging tables
+│   ├── warehouse/              dimensions, facts, keys, indexes, support tables
 │   ├── transformations/
-│   │   ├── historical/             00_reset.sql … 19_fact_market_history.sql
-│   │   └── incremental/            01_dim_customer.sql … 08_fact_watches.sql
-│   └── validation/                 official TPC queries (tpcdi_*.sql, unchanged)
-│
-├── tests/test_main.py              tests of the root main.py
-├── results/benchmark.csv           one line per benchmark run
+│   │   ├── historical/         20 scripts for the Historical Load
+│   │   └── incremental/        8 scripts for both Incremental Updates
+│   └── validation/             official TPC queries, unchanged
+├── tests/                      tests of main.py
+└── results/                    benchmark results and charts
 ```
 
-## Setup
+The folders `data/` and `Tools/` and the file `.env` are not in the repository.
 
-### 1. Oracle Database
+## Common problems
 
-Start Oracle Database Free.
-
-Any Oracle 23ai database works: only the connection settings below matter.
-
-### 2. The `.env` file
-
-Create `.env` at the repository root.
-
-```sh
-ORACLE_USER=YOURUSER              
-ORACLE_PASSWORD=YOURPASSWORD         
-ORACLE_DSN=localhost:1521/FREEPDB1
-ORACLE_PORT=PORT                    
-```
-
-### 3. Python environment
-Create and activate the virtual environment
-
-```sh
-python3 -m venv .venv                # once
-source .venv/bin/activate            # in every new terminal
-python -m pip install -r requirements.txt
-set -a; source .env; set +a          # optional: oracle_connection.py also reads .env
-```
-
-### 4. Data
-
-Generate the data with DIGen from `Tools/` and  move `Batch1`, `Batch2`, `Batch3` and
-the files beside them (`digen_report.txt`, `*_audit.csv`) into `data/`:
-
-```sh
-cd Tools && java -jar DIGen.jar -sf 3 -o output
-```
-Where 3 is the scale factor
-
-For several scale factors, put each one in `data/sfN/` (for example
-`data/sf3/Batch1`).
-
-## Running
-
-All commands run from the repository root, with the virtual environment active.
-
-### The whole benchmark
-
-```sh
-python main.py
-```
-
-It runs, without interruption:
-
-| Phase | What happens | Ends with |
-|---|---|---|
-| Initialization | drop and recreate all tables (not timed) | validation query + PCR |
-| Historical Load | stage `data/Batch1`, run `sql/transformations/historical` | validation query + PCR |
-| Incremental Update 1 | stage `data/Batch2`, run `sql/transformations/incremental` with batch 2 | validation query + PCR |
-| Incremental Update 2 | the same code with `data/Batch3` and batch 3 | validation query + PCR |
-| Automated audit | final visibility query, load `"AUDIT"`, run the audit query | audit report |
-
-Every needed file of every batch is checked before Initialization starts.
-During both Incremental Updates, a separate session runs the visibility
-queries every 4 minutes (Clause 7.3) and prints the longest gap at the end.
-The phase complete records (PCR) are rows in `DImessages`; phase times are the
-differences between their timestamps.
-
-Options:
-
-```sh
-python main.py --stop-after historical    # stop after a phase: historical, incremental1, incremental2, audit
-python main.py --workers 2                # run independent historical steps in parallel
-python main.py --data-dir data/sf3        # data somewhere else than data/
-python main.py --no-visibility            # skip the visibility queries (development only)
-python main.py --skip-init                # keep the existing tables (development only, slow reset)
-```
-
-The incremental steps are not independent: after a failure, run again from
-Initialization (`python main.py`).
-
-### The benchmark metric
-
-```sh
-python -m python.benchmark.benchmark 3                  # run main.py on scale factor 3, then compute the metric
-python -m python.benchmark.benchmark 3 --only-metrics   # only compute it, from the last run in DImessages
-python -m python.benchmark.benchmark 3 6                # several scale factors, from data/sf3 and data/sf6
-```
-
-It computes TH, TI1, TI2 and TPC_DI_RPS (Clause 7.6) from the PCR timestamps
-and the row counts in `digen_report.txt`, and appends them to
-`results/benchmark.csv`.
-
-### Performance experiments
-
-```sh
-python -m python.benchmark.experiments                    # 4 configurations x 2 runs
-python -m python.benchmark.experiments --repetitions 3 --configurations baseline no_indexes
-```
-
-It times the Historical Load (staging and each transformation step) with and
-without optimizer statistics and the lookup indexes of
-`04_create_indexes.sql`, taking turns between configurations, and checks that
-every run gives the same row counts. Results: `results/experiments.csv` and
-`results/experiments_summary.csv`. It drops and recreates the tables: run
-`python main.py` afterwards.
-
-### One part at a time
-
-```sh
-python -m python.staging.main data/Batch2               # stage one batch (and check it)
-python -m python.staging.main data/Batch2 --check-only  # only check what is staged
-python -m python.warehouse.historical_load              # historical transformations on a staged Batch1
-python -m python.warehouse.incremental_load 2           # incremental transformations on a staged Batch2
-python -m python.validation.audit                       # automated audit (can be rerun)
-python -m python.validation.audit --all                 # print every audit test, not only failures
-```
-
-`sql/create_all.sql` creates the same tables as `main.py`'s Initialization,
-from SQL*Plus or SQLcl (`@sql/create_all.sql`).
-
-### Tests
-
-The unit tests use fake connections: no database or data is needed. Test
-modules must be named (there are no `__init__.py` files):
-
-```sh
-python -m unittest python.staging.tests.test_load_delimited python.staging.tests.test_staging_main python.staging.tests.test_customer python.staging.tests.test_reference_finwire python.warehouse.tests.test_historical_load python.warehouse.tests.test_incremental_load python.validation.tests.test_validation python.validation.tests.test_visibility python.benchmark.tests.test_benchmark python.benchmark.tests.test_experiments tests.test_main
-```
-
-## Validation and automated audit
-
-The four TPC queries are kept unchanged in `sql/validation/`
-(`tpcdi_audit.sql`, `tpcdi_validation.sql`, `tpcdi_visibility_1.sql`,
-`tpcdi_visibility_2.sql`). `python/validation/tpc_queries.py` applies the
-changes Oracle needs when it reads them (listed and justified there and in
-`docs/implementation_notes.md`, section 4).
-
-The audit phase empties `"AUDIT"`, loads every `*_audit.csv` file of the data
-folder into it and runs the audit query, so it can be rerun. After the
-Historical Load alone, 164 of 194 audit tests are OK; the other 30 need
-Batch2 and Batch3.
-
-## Staging loaders
-
-One batch directory is loaded into the `STG_` tables with:
-
-```sh
-python -m python.staging.main data/Batch1
-```
-
-The batch number comes from the directory name: `Batch1` is the Historical Load,
-`Batch2` and `Batch3` are the Incremental Updates. Every file the batch needs is
-checked before anything is loaded.
-
-- **TXT and CSV files:** one shared loader (`python/staging/load_delimited.py`).
-  Each file is one entry in `python/staging/sources.py`: staging table,
-  delimiter, columns in file order, the batches it appears in, and whether it
-  starts with `CDC_FLAG` and `CDC_DSN` in the Incremental Update batches.
-- **`CustomerMgmt.xml`:** its own parser, then the same loader. It is flattened
-  into `STG_CUSTOMER_MGMT` with one row per Action and Account (one row when
-  the Action has no Account). Because Oracle stores empty strings as NULL, the
-  `PRESENT_FIELDS` column lists the customer/account fields present in the XML:
-  an omitted field keeps its current value in updates, while an empty element
-  means NULL (clauses 4.5.1.2 and 4.5.4.2).
-- **FINWIRE files:** their own loader, which stages both the parsed fields and
-  each original fixed-width record.
-
-Empty fields are loaded as SQL `NULL`; non-empty values, including whitespace
-and FINWIRE field padding, are kept. Staging only keeps the current batch: each
-table is truncated before its file is loaded, then the rows sent are compared
-with the rows counted in the table. Each file is committed on its own; if one
-fails, its table is left empty and the batch must be loaded again.
-
-
+| Problem | Solution |
+|---|---|
+| `Missing Oracle connection environment variable(s)` | Create the `.env` file (step 3). |
+| `ModuleNotFoundError` | Activate the environment and install the packages (step 2). |
+| Connection refused | Start the container and wait until the database is ready. |
+| `ORA-01427` during the audit | Several scale factors are mixed in `data/`. Use one `data/sfN/` folder for each. |
+| DIGen fails to start | Check that `java -version` shows version 1.8. |
