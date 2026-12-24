@@ -204,7 +204,7 @@ The tables must already exist, and the parts must be run in this order:
 python -m python.staging.main data/sf3/Batch1       # load the staging tables
 python -m python.warehouse.historical_load          # fill the warehouse from Batch1
 python -m python.staging.main data/sf3/Batch2
-python -m python.warehouse.incremental_load 2 --help
+python -m python.warehouse.incremental_load 2 --data-dir data/sf3
 ```
 
 ## Results
